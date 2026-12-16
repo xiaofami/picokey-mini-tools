@@ -59,14 +59,24 @@ if [ "$prebuilt_ok" -ne 1 ]; then
     SDK_DIR="$CACHE_DIR/pico-sdk"
     SRC_DIR="$CACHE_DIR/picotool-src"
     BUILD_DIR="$CACHE_DIR/build"
-    if [ ! -d "$SDK_DIR/.git" ]; then
-        echo "== 克隆 Pico SDK =="
-        git clone --depth 1 --branch "$PICO_SDK_TAG" https://github.com/raspberrypi/pico-sdk "$SDK_DIR"
-        git -C "$SDK_DIR" submodule update --init --depth 1 lib/mbedtls
+    fetch_tar() {
+        repo="$1"; tag="$2"; out="$3"
+        rm -rf "$out" && mkdir -p "$out"
+        if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+            gh api "repos/${repo}/tarball/${tag}" > "${out}.tar.gz"
+        else
+            curl -L --retry 3 --connect-timeout 15 -o "${out}.tar.gz" \
+                "${GH_MIRROR}https://github.com/${repo}/archive/refs/tags/${tag}.tar.gz"
+        fi
+        tar -xzf "${out}.tar.gz" -C "$out" --strip-components=1
+    }
+    if [ ! -f "$SDK_DIR/pico_sdk_version.cmake" ]; then
+        echo "== 下载 Pico SDK $PICO_SDK_TAG 源码 =="
+        fetch_tar raspberrypi/pico-sdk "$PICO_SDK_TAG" "$SDK_DIR"
     fi
-    if [ ! -d "$SRC_DIR/.git" ]; then
-        echo "== 克隆 picotool =="
-        git clone --depth 1 --branch "$PICOTOOL_VERSION" https://github.com/raspberrypi/picotool "$SRC_DIR"
+    if [ ! -f "$SRC_DIR/CMakeLists.txt" ]; then
+        echo "== 下载 picotool $PICOTOOL_VERSION 源码 =="
+        fetch_tar raspberrypi/picotool "$PICOTOOL_VERSION" "$SRC_DIR"
     fi
     echo "== 编译 picotool =="
     cmake -S "$SRC_DIR" -B "$BUILD_DIR" -DPICO_SDK_PATH="$SDK_DIR" -DCMAKE_INSTALL_PREFIX="$HOME/.local"
