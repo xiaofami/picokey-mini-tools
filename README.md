@@ -171,6 +171,12 @@ picokey-flash-restore picokey-flash-YYYYmmdd-HHMMSS.uf2
 
 详见 [docs/BACKUP.md](docs/BACKUP.md)。备份包含敏感数据，请勿公开分享。
 
+## 硬件参考
+
+- RP2040-Zero 引脚/尺寸/产品图：[docs/RP2040-ZERO.md](docs/RP2040-ZERO.md)
+- LED 与 EF_PHY 配置说明：[docs/LED.md](docs/LED.md)
+- 整片 Flash 备份/恢复：[docs/BACKUP.md](docs/BACKUP.md)
+
 ## 安全说明
 
 - RP2040 缺少 RP2350 / ESP32-S3 的安全启动与 OTP 密钥保护，不适合防物理拆解的高安全场景。
