@@ -1,0 +1,8 @@
+.venv/
+.build/
+out/
+__pycache__/
+*.pyc
+*.uf2
+*.bin
+*.log

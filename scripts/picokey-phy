@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""Read / write Pico FIDO EF_PHY physical configuration via the rescue CCID applet.
+
+Supports Pico FIDO 8.x on RP2040. Requires the system python3 smartcard module
+(python3-pyscard) and a PC/SC reader exposed by libccid (see setup-ccid.sh).
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+
+try:
+    from smartcard.System import readers
+except ImportError:
+    print("错误: 缺少 python3-pyscard。请先运行: sudo apt-get install -y python3-pyscard", file=sys.stderr)
+    raise SystemExit(1)
+
+RESCUE_AID = [0xA0, 0x58, 0x3F, 0xC1, 0x9B, 0x7E, 0x4F, 0x21]
+
+TAG_NAMES = {
+    0x00: "VIDPID",
+    0x04: "LED_GPIO",
+    0x05: "LED_BTNESS",
+    0x06: "OPTS",
+    0x08: "UP_BTN",
+    0x09: "USB_PRODUCT",
+    0x0A: "ENABLED_CURVES",
+    0x0B: "ENABLED_USB_ITF",
+    0x0C: "LED_DRIVER",
+}
+T_LED_GPIO = 0x04
+T_LED_BTNESS = 0x05
+T_OPTS = 0x06
+T_UP_BTN = 0x08
+T_LED_DRIVER = 0x0C
+
+DRIVERS = {"pico": 1, "pimoroni": 2, "ws2812": 3, "none": 0xFF}
+DRIVER_NAMES = {v: k for k, v in DRIVERS.items()}
+ORDER_NAMES = {"RGB": 0, "RBG": 1, "GRB": 2, "GBR": 3, "BRG": 4, "BGR": 5}
+ORDER_ID_NAMES = {v: k for k, v in ORDER_NAMES.items()}
+
+OPT_BITS = {
+    0x01: "WCID",
+    0x02: "DIMM",
+    0x04: "DISABLE_POWER_RESET",
+    0x08: "LED_STEADY",
+    0x10: "VAULT",
+}
+ITF_BITS = {
+    0x01: "CCID",
+    0x02: "WCID",
+    0x04: "HID",
+    0x08: "KEYBOARD",
+    0x10: "LWIP",
+}
+
+
+def parse_tlv(data: bytes) -> list[tuple[int, bytes]]:
+    items: list[tuple[int, bytes]] = []
+    i = 0
+    while i < len(data):
+        if i + 2 > len(data):
+            raise ValueError("EF_PHY TLV 数据长度无效")
+        tag = data[i]
+        ln = data[i + 1]
+        i += 2
+        if i + ln > len(data):
+            raise ValueError("EF_PHY TLV 字段长度超出范围")
+        val = data[i:i + ln]
+        i += ln
+        for idx, (t, _) in enumerate(items):
+            if t == tag:
+                items[idx] = (tag, val)
+                break
+        else:
+            items.append((tag, val))
+    return items
+
+
+def encode_tlv(items: list[tuple[int, bytes]]) -> bytes:
+    out = bytearray()
+    for tag, val in items:
+        if len(val) > 255:
+            raise ValueError("TLV 字段过长")
+        out += bytes([tag, len(val)]) + val
+    return bytes(out)
+
+
+def set_tag(items: list[tuple[int, bytes]], tag: int, val: bytes) -> None:
+    for idx, (t, _) in enumerate(items):
+        if t == tag:
+            items[idx] = (tag, val)
+            return
+    items.append((tag, val))
+
+
+def get_tag(items: list[tuple[int, bytes]], tag: int):
+    for t, v in items:
+        if t == tag:
+            return v
+    return None
+
+
+def describe(data: bytes) -> None:
+    items = parse_tlv(data)
+    print(f"EF_PHY 原始数据 ({len(data)} 字节): {data.hex()}")
+    for tag, val in items:
+        name = TAG_NAMES.get(tag, f"0x{tag:02X}")
+        print(f"  [{name}] len={len(val)} hex={val.hex()}")
+        if tag == 0x00 and len(val) == 4:
+            vid = int.from_bytes(val[0:2], "big")
+            pid = int.from_bytes(val[2:4], "big")
+            print(f"    VID:PID = {vid:04x}:{pid:04x}")
+        elif tag == T_LED_GPIO and len(val) >= 1:
+            print(f"    LED GPIO = {val[0]}")
+        elif tag == T_LED_BTNESS and len(val) >= 1:
+            print(f"    LED brightness = {val[0]}")
+        elif tag == T_OPTS and len(val) == 2:
+            opts = int.from_bytes(val, "big")
+            bits = [name for bit, name in OPT_BITS.items() if opts & bit]
+            print(f"    opts = 0x{opts:04X} ({', '.join(bits) or 'none'})")
+        elif tag == T_UP_BTN and len(val) >= 1:
+            timeout = val[0]
+            print(f"    user presence button timeout = {timeout}s" + (" (disabled)" if timeout == 0 else ""))
+        elif tag == T_LED_DRIVER and len(val) >= 1:
+            drv = DRIVER_NAMES.get(val[0], f"0x{val[0]:02X}")
+            order = ORDER_ID_NAMES.get(val[1], f"0x{val[1]:02X}") if len(val) >= 2 else "default(GRB)"
+            print(f"    LED driver = {drv}, order = {order}")
+        elif tag == 0x0B and len(val) >= 1:
+            bits = [name for bit, name in ITF_BITS.items() if val[0] & bit]
+            print(f"    enabled USB interfaces = 0x{val[0]:02X} ({', '.join(bits) or 'none'})")
+        elif tag == 0x09:
+            product = val.rstrip(bytes([0])).decode("utf-8", "replace")
+            print(f"    USB product = {product}")
+
+
+def open_connection(reader_query: str | None = None):
+    rs = readers()
+    if not rs:
+        raise RuntimeError(
+            "未发现 PC/SC 读卡器。请先运行 sudo ./scripts/setup-ccid.sh 并确认 pcscd 正在运行。"
+        )
+    chosen = None
+    if reader_query:
+        for r in rs:
+            if reader_query.lower() in str(r).lower():
+                chosen = r
+                break
+        if chosen is None:
+            raise RuntimeError(f"未找到名称包含 {reader_query!r} 的读卡器: {[str(r) for r in rs]}")
+    else:
+        for r in rs:
+            if "pico" in str(r).lower():
+                chosen = r
+                break
+        chosen = chosen or rs[0]
+    conn = chosen.createConnection()
+    conn.connect()
+    return conn, str(chosen)
+
+
+def apdu(conn, payload: list[int]) -> bytes:
+    resp, sw1, sw2 = conn.transmit(payload)
+    if sw1 != 0x90 or sw2 != 0x00:
+        raise RuntimeError(f"APDU 失败: SW={sw1:02X}{sw2:02X}")
+    return bytes(resp)
+
+
+def select_rescue(conn) -> None:
+    apdu(conn, [0x00, 0xA4, 0x04, 0x00, len(RESCUE_AID)] + RESCUE_AID)
+
+
+def read_phy(conn) -> bytes:
+    select_rescue(conn)
+    return apdu(conn, [0x80, 0x1E, 0x01, 0x00, 0x00])
+
+
+def write_phy(conn, data: bytes) -> None:
+    if len(data) < 2:
+        raise ValueError("EF_PHY 数据不能为空")
+    select_rescue(conn)
+    apdu(conn, [0x80, 0x1C, 0x01, 0x00, len(data)] + list(data))
+
+
+def reboot_device(conn) -> None:
+    try:
+        select_rescue(conn)
+        apdu(conn, [0x80, 0x1F, 0x00, 0x00])
+    except Exception:
+        pass
+
+
+def apply_updates(conn, *, led_driver=None, led_gpio=None, led_order=None,
+                  brightness=None, button_timeout=None, reboot=True, dry_run=False):
+    current = read_phy(conn)
+    items = parse_tlv(current)
+
+    if led_driver is not None:
+        drv = DRIVERS[led_driver]
+        existing_led = get_tag(items, T_LED_DRIVER)
+        if led_order is not None:
+            order = ORDER_NAMES[led_order]
+        elif existing_led is not None and len(existing_led) >= 2:
+            order = existing_led[1]
+        else:
+            order = ORDER_NAMES["GRB"]
+        set_tag(items, T_LED_DRIVER, bytes([drv, order]))
+    elif led_order is not None:
+        existing_led = get_tag(items, T_LED_DRIVER)
+        drv = existing_led[0] if existing_led else DRIVERS["ws2812"]
+        set_tag(items, T_LED_DRIVER, bytes([drv, ORDER_NAMES[led_order]]))
+
+    if led_gpio is not None:
+        set_tag(items, T_LED_GPIO, bytes([led_gpio]))
+    if brightness is not None:
+        set_tag(items, T_LED_BTNESS, bytes([brightness]))
+    if button_timeout is not None:
+        set_tag(items, T_UP_BTN, bytes([button_timeout]))
+
+    new_data = encode_tlv(items)
+    if new_data == current:
+        print("配置没有变化，无需写入。")
+        return
+    if dry_run:
+        print(f"dry-run 新 EF_PHY ({len(new_data)} 字节): {new_data.hex()}")
+        return
+    print("正在写入 EF_PHY...")
+    print("提示: 如果设备已启用按键确认，请在设备上按一下 BOOTSEL / BOOT 键。")
+    write_phy(conn, new_data)
+    print("写入成功，回读确认:")
+    describe(read_phy(conn))
+    if reboot:
+        print("正在重启设备让配置生效...")
+        reboot_device(conn)
+        print("已发送重启命令，请稍等几秒后重新插拔或重新测试。")
+    else:
+        print("已写入（未重启）；需要重新插拔设备后 LED/按键配置才会生效。")
+
+
+def cmd_read(conn, args) -> None:
+    describe(read_phy(conn))
+
+
+def cmd_set(conn, args) -> None:
+    apply_updates(
+        conn,
+        led_driver=args.led_driver,
+        led_gpio=args.led_gpio,
+        led_order=args.led_order,
+        brightness=args.brightness,
+        button_timeout=args.button_timeout,
+        reboot=not args.no_reboot,
+        dry_run=args.dry_run,
+    )
+
+
+def cmd_preset(conn, args) -> None:
+    if args.name == "mini":
+        apply_updates(
+            conn,
+            led_driver="ws2812",
+            led_gpio=16,
+            led_order="GRB",
+            brightness=15,
+            button_timeout=30,
+            reboot=not args.no_reboot,
+            dry_run=args.dry_run,
+        )
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="picokey-phy",
+        description="读写 Pico FIDO EF_PHY（LED / 按键确认 / 物理配置）",
+    )
+    parser.add_argument("--reader", help="PC/SC 读卡器名称子串（默认自动选择 Pico）")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("read", help="读取并解析当前 EF_PHY")
+    p.set_defaults(func=cmd_read)
+
+    p = sub.add_parser("set", help="修改 EF_PHY 字段")
+    p.add_argument("--led-driver", choices=list(DRIVERS), help="LED 驱动类型")
+    p.add_argument("--led-gpio", type=int, help="LED GPIO 引脚 (0-29)")
+    p.add_argument("--led-order", choices=list(ORDER_NAMES), help="RGB 色彩顺序")
+    p.add_argument("--brightness", type=int, help="LED 亮度 (0-15)")
+    p.add_argument("--button-timeout", type=int, help="按键确认超时秒数 (0-255，0=禁用)")
+    p.add_argument("--no-reboot", action="store_true", help="写入后不自动重启")
+    p.add_argument("--dry-run", action="store_true", help="只打印将要写入的数据")
+    p.set_defaults(func=cmd_set)
+
+    p = sub.add_parser("preset", help="应用板型预设")
+    p.add_argument("name", choices=["mini"], help="mini = WS2812 GPIO16 GRB 亮度15 按键30秒")
+    p.add_argument("--no-reboot", action="store_true", help="写入后不自动重启")
+    p.add_argument("--dry-run", action="store_true", help="只打印将要写入的数据")
+    p.set_defaults(func=cmd_preset)
+    return parser
+
+
+def main() -> None:
+    parser = build_parser()
+    args = parser.parse_args()
+    if hasattr(args, "led_gpio") and args.led_gpio is not None and not (0 <= args.led_gpio <= 29):
+        parser.error("--led-gpio 必须在 0-29 之间")
+    if hasattr(args, "brightness") and args.brightness is not None and not (0 <= args.brightness <= 15):
+        parser.error("--brightness 必须在 0-15 之间")
+    if hasattr(args, "button_timeout") and args.button_timeout is not None and not (0 <= args.button_timeout <= 255):
+        parser.error("--button-timeout 必须在 0-255 之间")
+    try:
+        conn, name = open_connection(args.reader)
+        print(f"使用读卡器: {name}")
+        try:
+            args.func(conn, args)
+        finally:
+            try:
+                conn.disconnect()
+            except Exception:
+                pass
+    except Exception as exc:  # noqa: BLE001
+        print(f"错误: {exc}", file=sys.stderr)
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

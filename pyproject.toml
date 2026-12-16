@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "picokey-tools"
+version = "0.1.0"
+description = "Pico FIDO / PicoKey Mini command-line tools: passkey management, EF_PHY/LED configuration and firmware build scripts"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "AGPL-3.0-or-later" }
+authors = [{ name = "xiaofami" }]
+dependencies = ["fido2==2.3.0"]
+
+[project.scripts]
+picokey = "picokey_tools.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/picokey_tools"]
