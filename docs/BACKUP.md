@@ -36,7 +36,9 @@ picokey-flash-backup
 picokey-flash-backup --reboot
 ```
 
-会通过 rescue 接口请求重启进入 BOOTSEL（需要按一下设备上的 BOOTSEL/BOOT 键确认），等 `picotool` 检测到设备后自动备份。
+脚本会提示你**先按住设备上的 BOOTSEL/BOOT 键不放**，按回车后发送普通重启命令，保持按住直到出现 `RPI-RP2`；`picotool` 检测到设备后会自动备份。
+
+> 如果当前固件/USB 状态导致自动重启没进入 BOOTSEL，最可靠的方法仍然是：拔下设备 → 按住 BOOTSEL → 插上 USB。
 
 ## 恢复
 

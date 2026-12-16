@@ -154,7 +154,7 @@ RP2040 无硬件读保护，可在 BOOTSEL 模式下用 `picotool` 直接导出�
 # 安装 picotool（预编译或源码编译）
 ./scripts/install-picotool.sh
 
-# 设备运行中：自动请求重启到 BOOTSEL（需按设备按键）
+# 设备运行中：提示按住 BOOTSEL 后重启进入 BOOTSEL 并备份
 picokey-flash-backup --reboot
 
 # 设备已在 BOOTSEL 模式

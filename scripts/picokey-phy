@@ -191,15 +191,25 @@ def reboot_device(conn) -> None:
 
 
 def cmd_bootsel(conn, args) -> None:
-    print("正在请求重启进入 BOOTSEL 模式...")
-    print("请按一下设备上的 BOOTSEL / BOOT 按键完成确认。")
+    print("接下来会发送普通重启命令；要进入 BOOTSEL，需要在重启瞬间按住 BOOTSEL/BOOT 键。")
+    print("请先按住设备上的 BOOTSEL/BOOT 按键不放，然后按回车继续。")
+    if sys.stdin.isatty():
+        try:
+            input()
+        except EOFError:
+            pass
+    else:
+        print("（非交互终端：等待 3 秒后发送）")
+        import time
+        time.sleep(3)
+    print("正在发送重启命令，请保持按住 BOOTSEL 直到出现 RPI-RP2 ...")
     try:
         select_rescue(conn)
-        apdu(conn, [0x80, 0x1F, 0x01, 0x00])
+        apdu(conn, [0x80, 0x1F, 0x00, 0x00])
     except Exception as exc:
-        print(f"注意: 设备可能已重启进入 BOOTSEL 模式（{exc}）")
+        print(f"设备连接已断开/重启（{exc}）")
         return
-    print("已发送重启到 BOOTSEL 命令，设备应会出现 RPI-RP2 挂载点。")
+    print("已发送重启命令；如果一直没出现 RPI-RP2，请断电后按住 BOOTSEL 再上电。")
 
 
 def apply_updates(conn, *, led_driver=None, led_gpio=None, led_order=None,
@@ -306,7 +316,7 @@ def build_parser():
     p.add_argument("--dry-run", action="store_true", help="只打印将要写入的数据")
     p.set_defaults(func=cmd_preset)
 
-    p = sub.add_parser("bootsel", help="通过 rescue 接口重启进入 BOOTSEL 模式（需要按键确认）")
+    p = sub.add_parser("bootsel", help="重启进入 BOOTSEL 模式（需先按住 BOOTSEL 再按回车）")
     p.set_defaults(func=cmd_bootsel)
     return parser
 
