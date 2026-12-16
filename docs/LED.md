@@ -6,7 +6,7 @@ Pico FIDO 8.x 把 LED 引脚、LED 驱动类型、按键确认超时等硬件相
 - LED 引脚：GPIO25（标准 Raspberry Pi Pico 板载 LED）
 - 按键确认超时：未启用（`up_btn_present = false`）
 
-所以如果把通用 `pico` 固件刷到 LED 接在其他 GPIO 或使用 WS2812 RGB 灯的 Mini 板上，功能正常但灯不会按预期显示。
+所以如果把通用 `pico` 固件刷到 LED 接在其他 GPIO 或使用 WS2812 RGB 灯的 Waveshare RP2040-Zero 等板子上，功能正常但灯不会按预期显示。
 
 ## 读取/修改
 
@@ -17,10 +17,10 @@ picokey-phy read
 picokey-phy set --led-driver ws2812 --led-gpio 16 --led-order GRB --brightness 15 --button-timeout 30
 ```
 
-或直接应用 Mini 板预设（WS2812 / GPIO16 / GRB / 亮度 15 / 按键 30 秒）：
+或直接应用 RP2040-Zero 板预设（WS2812 / GPIO16 / GRB / 亮度 15 / 按键 30 秒）：
 
 ```bash
-picokey-phy preset mini
+picokey-phy preset zero
 ```
 
 修改后设备会自动重启使配置生效。写入 `EF_PHY` 时如果设备已经启用了按键确认，固件会要求按一下 BOOTSEL / BOOT 键。

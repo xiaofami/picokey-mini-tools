@@ -255,7 +255,7 @@ def cmd_set(conn, args) -> None:
 
 
 def cmd_preset(conn, args) -> None:
-    if args.name == "mini":
+    if args.name == "zero":
         apply_updates(
             conn,
             led_driver="ws2812",
@@ -289,7 +289,7 @@ def build_parser():
     p.set_defaults(func=cmd_set)
 
     p = sub.add_parser("preset", help="应用板型预设")
-    p.add_argument("name", choices=["mini"], help="mini = WS2812 GPIO16 GRB 亮度15 按键30秒")
+    p.add_argument("name", choices=["zero"], help="zero (RP2040-Zero) = WS2812 GPIO16 GRB 亮度15 按键30秒")
     p.add_argument("--no-reboot", action="store_true", help="写入后不自动重启")
     p.add_argument("--dry-run", action="store_true", help="只打印将要写入的数据")
     p.set_defaults(func=cmd_preset)

@@ -1,0 +1,562 @@
+#!/usr/bin/env python3
+"""Pico FIDO YKOATH / TOTP / HOTP 管理工具（基于 PC/SC CCID）。"""
+from __future__ import annotations
+
+import argparse
+import base64
+import getpass
+import hashlib
+import hmac
+import json
+import os
+import sys
+import time
+import urllib.parse
+
+try:
+    from smartcard.System import readers
+except ImportError:
+    print("错误: 缺少 python3-pyscard。请先运行: sudo apt-get install -y python3-pyscard", file=sys.stderr)
+    raise SystemExit(1)
+
+OATH_AID = [0xA0, 0x00, 0x00, 0x05, 0x27, 0x21, 0x01]
+
+TAG_NAME = 0x71
+TAG_NAME_LIST = 0x72
+TAG_KEY = 0x73
+TAG_CHALLENGE = 0x74
+TAG_RESPONSE = 0x75
+TAG_T_RESPONSE = 0x76
+TAG_PROPERTY = 0x78
+TAG_T_VERSION = 0x79
+TAG_IMF = 0x7A
+TAG_ALGO = 0x7B
+
+INS_PUT = 0x01
+INS_DELETE = 0x02
+INS_SET_CODE = 0x03
+INS_RESET = 0x04
+INS_RENAME = 0x05
+INS_LIST = 0xA1
+INS_CALCULATE = 0xA2
+INS_VALIDATE = 0xA3
+INS_SEND_REMAINING = 0xA5
+
+TYPE_TOTP = 0x20
+TYPE_HOTP = 0x10
+TYPE_MASK = 0xF0
+ALG_MASK = 0x0F
+
+ALGOS = {"SHA1": 1, "SHA256": 2, "SHA512": 3}
+ALGO_NAMES = {1: "SHA1", 2: "SHA256", 3: "SHA512"}
+HASHES = {1: hashlib.sha1, 2: hashlib.sha256, 3: hashlib.sha512}
+
+PROP_TOUCH = 0x02
+PROP_INC = 0x01
+
+SW_NAMES = {
+    0x9000: "OK",
+    0x6100: "BYTES_REMAINING",
+    0x6982: "SECURITY_STATUS_NOT_SATISFIED（需要 access code/PIN 验证）",
+    0x6985: "CONDITIONS_NOT_SATISFIED（条件不满足）",
+    0x6984: "DATA_INVALID（凭据/参数不存在或无效）",
+    0x6A80: "INCORRECT_PARAMS",
+    0x6A84: "FILE_FULL（存储已满）",
+    0x6D00: "INS_NOT_SUPPORTED",
+    0x6700: "WRONG_LENGTH",
+}
+
+
+def die(msg: str, code: int = 1) -> "None":
+    print(f"错误: {msg}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+def tlv(tag: int, value: bytes) -> bytes:
+    n = len(value)
+    if n < 128:
+        lh = bytes([n])
+    elif n < 256:
+        lh = bytes([0x81, n])
+    else:
+        lh = bytes([0x82, (n >> 8) & 0xFF, n & 0xFF])
+    return bytes([tag]) + lh + value
+
+
+def parse_tlvs(data: bytes) -> list[tuple[int, bytes]]:
+    out: list[tuple[int, bytes]] = []
+    i = 0
+    while i < len(data):
+        if i >= len(data):
+            break
+        tag = data[i]
+        i += 1
+        if (tag & 0x1F) == 0x1F:
+            if i >= len(data):
+                break
+            tag = (tag << 8) | data[i]
+            i += 1
+        if i >= len(data):
+            break
+        ln = data[i]
+        i += 1
+        if ln == 0x82:
+            if i + 2 > len(data):
+                break
+            ln = (data[i] << 8) | data[i + 1]
+            i += 2
+        elif ln == 0x81:
+            if i >= len(data):
+                break
+            ln = data[i]
+            i += 1
+        val = data[i:i + ln]
+        i += ln
+        out.append((tag, val))
+    return out
+
+
+def first_tag(items: list[tuple[int, bytes]], tag: int):
+    for t, v in items:
+        if t == tag:
+            return v
+    return None
+
+
+def sw_name(sw1: int, sw2: int) -> str:
+    sw = (sw1 << 8) | sw2
+    return SW_NAMES.get(sw, f"SW={sw1:02X}{sw2:02X}")
+
+
+def open_connection(reader_query: str | None = None):
+    rs = readers()
+    if not rs:
+        raise RuntimeError("未发现 PC/SC 读卡器。请先运行 sudo ./scripts/setup-ccid.sh")
+    chosen = None
+    if reader_query:
+        for r in rs:
+            if reader_query.lower() in str(r).lower():
+                chosen = r
+                break
+        if chosen is None:
+            raise RuntimeError(f"未找到名称包含 {reader_query!r} 的读卡器")
+    else:
+        for r in rs:
+            if "pico" in str(r).lower():
+                chosen = r
+                break
+        chosen = chosen or rs[0]
+    conn = chosen.createConnection()
+    conn.connect()
+    return conn, str(chosen)
+
+
+def exchange(conn, ins: int, p1: int = 0, p2: int = 0, data: bytes | None = None,
+             le: int | None = None):
+    hdr = [0x00, ins, p1, p2]
+    if data is not None and len(data) > 0:
+        if len(data) > 255:
+            raise RuntimeError("APDU 数据过长（当前实现限制 255 字节）")
+        pkt = hdr + [len(data)] + list(data)
+        if le is not None:
+            pkt.append(le)
+    elif le is not None:
+        pkt = hdr + [le]
+    else:
+        pkt = hdr
+    chunks = bytearray()
+    while True:
+        resp, sw1, sw2 = conn.transmit(pkt)
+        chunks += bytes(resp)
+        if sw1 == 0x61:
+            pkt = [0x00, INS_SEND_REMAINING, 0x00, 0x00, 0x00]
+            continue
+        if sw1 != 0x90 or sw2 != 0x00:
+            raise RuntimeError(f"{sw_name(sw1, sw2)} (SW={sw1:02X}{sw2:02X})")
+        return bytes(chunks)
+
+
+def select_oath(conn):
+    resp = exchange(conn, 0xA4, 0x04, 0x00, data=bytes(OATH_AID), le=0)
+    items = parse_tlvs(resp)
+    info = {}
+    ver = first_tag(items, TAG_T_VERSION)
+    name = first_tag(items, TAG_NAME)
+    chal = first_tag(items, TAG_CHALLENGE)
+    algo = first_tag(items, TAG_ALGO)
+    if ver is not None:
+        info["version"] = ".".join(str(b) for b in ver)
+    if name is not None:
+        info["card_name"] = name.decode("utf-8", "replace")
+    if chal is not None:
+        info["challenge"] = chal
+    if algo is not None and len(algo) >= 1:
+        info["code_algo"] = algo[0]
+    return info
+
+
+def get_access_code(args) -> str:
+    if getattr(args, "access_code", None):
+        return args.access_code
+    env = os.environ.get("PICOKEY_OATH_CODE")
+    if env:
+        return env
+    code = getpass.getpass("OATH access code: ")
+    if not code:
+        die("access code 不能为空。")
+    return code
+
+
+def ensure_validated(conn, args):
+    info = select_oath(conn)
+    chal = info.get("challenge")
+    if chal is None:
+        return info
+    code = get_access_code(args)
+    algo_id = info.get("code_algo", 1)
+    hash_fn = HASHES.get(algo_id)
+    if hash_fn is None:
+        die(f"不支持的 access code 算法: {algo_id}")
+    resp = hmac.new(code.encode("utf-8"), chal, hash_fn).digest()
+    client_chal = os.urandom(8)
+    payload = tlv(TAG_CHALLENGE, client_chal) + tlv(TAG_RESPONSE, resp)
+    out = exchange(conn, INS_VALIDATE, data=payload, le=0)
+    items = parse_tlvs(out)
+    returned = first_tag(items, TAG_RESPONSE)
+    if returned is not None:
+        expected = hmac.new(code.encode("utf-8"), client_chal, hash_fn).digest()
+        if returned != expected:
+            die("设备返回的 access code 校验结果不匹配。")
+    return info
+
+
+def list_creds_raw(conn) -> list[tuple[int, str]]:
+    data = exchange(conn, INS_LIST, data=None, le=0)
+    creds: list[tuple[int, str]] = []
+    for tag, value in parse_tlvs(data):
+        if tag != TAG_NAME_LIST or len(value) < 1:
+            continue
+        key0 = value[0]
+        name = value[1:].decode("utf-8", "replace")
+        creds.append((key0, name))
+    return creds
+
+
+def decode_secret(secret: str, is_hex: bool = False) -> bytes:
+    if is_hex:
+        try:
+            return bytes.fromhex(secret.strip())
+        except ValueError as exc:
+            die(f"无效的十六进制 secret: {exc}")
+    s = secret.strip().replace(" ", "").upper()
+    s += "=" * ((8 - len(s) % 8) % 8)
+    try:
+        return base64.b32decode(s, casefold=True)
+    except Exception as exc:  # noqa: BLE001
+        die(f"无效的 Base32 secret: {exc}")
+
+
+def parse_otpauth_uri(uri: str) -> dict:
+    u = urllib.parse.urlparse(uri)
+    if u.scheme.lower() != "otpauth":
+        die("URI 必须是 otpauth:// 开头")
+    typ = u.netloc.lower()
+    if typ not in ("totp", "hotp"):
+        die(f"不支持的 otpauth 类型: {typ}")
+    q = urllib.parse.parse_qs(u.query)
+    secret = (q.get("secret") or [None])[0]
+    if not secret:
+        die("otpauth URI 缺少 secret 参数")
+    label = urllib.parse.unquote(u.path.lstrip("/"))
+    issuer = (q.get("issuer") or [None])[0]
+    if issuer and ":" not in label:
+        label = f"{issuer}:{label}"
+    algo = (q.get("algorithm") or ["SHA1"])[0].upper().replace("-", "")
+    if algo not in ALGOS:
+        die(f"不支持的算法: {algo}")
+    try:
+        digits = int((q.get("digits") or ["6"])[0])
+        counter = int((q.get("counter") or ["0"])[0])
+        period = float((q.get("period") or ["30"])[0])
+    except ValueError:
+        die("otpauth URI 的 digits/counter/period 参数无效")
+    if digits not in (6, 8):
+        die("digits 只支持 6 或 8")
+    if period != 30:
+        print(f"提示: YKOATH 不存储 period，设备默认按 30 秒计；URI 中的 period={period:g} 请在 code 时用 --period 指定。", file=sys.stderr)
+    return {
+        "name": label,
+        "secret": secret,
+        "type": typ,
+        "algo": algo,
+        "digits": digits,
+        "counter": counter,
+        "hex": False,
+    }
+
+
+def cmd_info(conn, args) -> None:
+    info = ensure_validated(conn, args)
+    print(f"OATH 应用版本: {info.get('version', '?')}")
+    print(f"设备名: {info.get('card_name', '?')}")
+    print(f"Access code 保护: {'是' if 'challenge' in info else '否'}")
+    creds = list_creds_raw(conn)
+    print(f"OATH 账户数量: {len(creds)}")
+
+
+def cmd_list(conn, args) -> None:
+    ensure_validated(conn, args)
+    creds = list_creds_raw(conn)
+    if args.json:
+        print(json.dumps([
+            {"name": name, "type": "HOTP" if (key0 & TYPE_MASK) == TYPE_HOTP else "TOTP",
+             "algo": ALGO_NAMES.get(key0 & ALG_MASK, f"0x{key0 & ALG_MASK:X}")}
+            for key0, name in creds
+        ], ensure_ascii=False, indent=2))
+        return
+    if not creds:
+        print("没有找到 OATH/TOTP 账户。")
+        return
+    for key0, name in creds:
+        typ = "HOTP" if (key0 & TYPE_MASK) == TYPE_HOTP else "TOTP"
+        alg = ALGO_NAMES.get(key0 & ALG_MASK, f"0x{key0 & ALG_MASK:X}")
+        print(f"{typ:4s}  {alg:6s}  {name}")
+
+
+def cmd_add(conn, args) -> None:
+    if args.uri:
+        parsed = parse_otpauth_uri(args.uri)
+        if args.issuer and ":" not in parsed["name"]:
+            parsed["name"] = f"{args.issuer}:{parsed['name']}"
+        name = parsed["name"]
+        secret_str = parsed["secret"]
+        typ = parsed["type"]
+        algo = parsed["algo"]
+        digits = parsed["digits"]
+        counter = parsed["counter"] if args.counter is None else args.counter
+        is_hex = False
+        if args.digits is not None:
+            digits = args.digits
+        if args.algo:
+            algo = args.algo
+    else:
+        if not args.name or not args.secret:
+            die("用法: picokey-oath add NAME SECRET，或者使用 --uri otpauth://...")
+        name = args.name
+        if args.issuer and ":" not in name:
+            name = f"{args.issuer}:{name}"
+        secret_str = args.secret
+        typ = args.type
+        algo = args.algo or "SHA1"
+        digits = args.digits if args.digits is not None else 6
+        counter = args.counter if args.counter is not None else 0
+        is_hex = args.hex
+
+    if digits not in (6, 8):
+        die("digits 只支持 6 或 8")
+    if algo not in ALGOS:
+        die(f"不支持的算法: {algo}")
+    if typ == "hotp" and not (0 <= counter < 2**64):
+        die("counter 超出范围")
+    secret = decode_secret(secret_str, is_hex=is_hex)
+    if len(secret) == 0:
+        die("secret 不能为空")
+
+    type_byte = (TYPE_TOTP if typ == "totp" else TYPE_HOTP) | ALGOS[algo]
+    key_data = bytes([type_byte, digits]) + secret
+    payload = tlv(TAG_NAME, name.encode("utf-8")) + tlv(TAG_KEY, key_data)
+    if args.touch:
+        payload += tlv(TAG_PROPERTY, bytes([PROP_TOUCH]))
+    if typ == "hotp":
+        payload += tlv(TAG_IMF, counter.to_bytes(8, "big"))
+
+    ensure_validated(conn, args)
+    exchange(conn, INS_PUT, data=payload)
+    print(f"已添加/更新 {typ.upper()} 账户: {name} ({algo}, {digits} 位)")
+
+
+def compute_code(conn, name: str, type_byte: int, period: float, at_time: float) -> tuple[str, int | None]:
+    if (type_byte & TYPE_MASK) == TYPE_HOTP:
+        challenge = (0).to_bytes(8, "big")
+        remaining = None
+    else:
+        ts = at_time
+        step = int(ts // period)
+        challenge = step.to_bytes(8, "big")
+        remaining = int(period - (ts % period)) if at_time is None or True else None
+    payload = tlv(TAG_CHALLENGE, challenge) + tlv(TAG_NAME, name.encode("utf-8"))
+    out = exchange(conn, INS_CALCULATE, p1=0, p2=0x01, data=payload, le=0)
+    items = parse_tlvs(out)
+    val = first_tag(items, TAG_T_RESPONSE)
+    if val is None:
+        val = first_tag(items, TAG_RESPONSE)
+    if val is None or len(val) < 5:
+        die(f"无法解析验证码响应: {out.hex()}")
+    digits = val[0]
+    raw = int.from_bytes(val[1:5], "big")
+    code = raw % (10 ** digits)
+    return f"{code:0{digits}d}", remaining
+
+
+def cmd_code(conn, args) -> None:
+    ensure_validated(conn, args)
+    creds = list_creds_raw(conn)
+    by_name = {name: key0 for key0, name in creds}
+    if args.name:
+        if args.name not in by_name:
+            die(f"找不到账户: {args.name}")
+        names = [(args.name, by_name[args.name])]
+    else:
+        names = creds
+        if not names:
+            print("没有找到 OATH/TOTP 账户。")
+            return
+    at_time = args.at if args.at is not None else time.time()
+    for name, key0 in names:
+        code, remaining = compute_code(conn, name, key0, args.period, at_time)
+        typ = "HOTP" if (key0 & TYPE_MASK) == TYPE_HOTP else "TOTP"
+        suffix = f"  (剩余 {remaining}s)" if remaining is not None and args.at is None else ""
+        print(f"{name}: {code}  [{typ}]{suffix}")
+
+
+def cmd_delete(conn, args) -> None:
+    ensure_validated(conn, args)
+    if not args.yes:
+        ans = input(f"确认删除 OATH 账户 {args.name}? 输入 yes 确认: ")
+        if ans.strip().lower() != "yes":
+            print("已取消。")
+            return
+    exchange(conn, INS_DELETE, data=tlv(TAG_NAME, args.name.encode("utf-8")))
+    print(f"已删除: {args.name}")
+
+
+def cmd_rename(conn, args) -> None:
+    ensure_validated(conn, args)
+    payload = tlv(TAG_NAME, args.old.encode("utf-8")) + tlv(TAG_NAME, args.new.encode("utf-8"))
+    exchange(conn, INS_RENAME, data=payload)
+    print(f"已重命名: {args.old} -> {args.new}")
+
+
+def cmd_reset(conn, args) -> None:
+    if not args.yes:
+        ans = input("确认清空所有 OATH 账户和 access code? 输入 RESET 确认: ")
+        if ans.strip() != "RESET":
+            print("已取消。")
+            return
+    select_oath(conn)
+    exchange(conn, INS_RESET, p1=0xDE, p2=0xAD)
+    print("OATH 应用已清空。")
+
+
+def cmd_set_code(conn, args) -> None:
+    info = select_oath(conn)
+    if "challenge" in info:
+        ensure_validated(conn, args)
+    new_code = args.new_code or getpass.getpass("新的 OATH access code: ")
+    confirm = getpass.getpass("再次输入新的 OATH access code: ")
+    if new_code != confirm:
+        die("两次输入不一致。")
+    if not new_code:
+        die("access code 不能为空。")
+    algo = ALGOS[args.algo]
+    challenge = os.urandom(8)
+    response = hmac.new(new_code.encode("utf-8"), challenge, HASHES[algo]).digest()
+    payload = (
+        tlv(TAG_KEY, bytes([algo]) + new_code.encode("utf-8"))
+        + tlv(TAG_CHALLENGE, challenge)
+        + tlv(TAG_RESPONSE, response)
+    )
+    exchange(conn, INS_SET_CODE, data=payload)
+    print("OATH access code 已设置。")
+
+
+def cmd_clear_code(conn, args) -> None:
+    info = select_oath(conn)
+    if "challenge" in info:
+        ensure_validated(conn, args)
+    exchange(conn, INS_SET_CODE)
+    print("OATH access code 已清除。")
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="picokey-oath",
+        description="Pico FIDO YKOATH / TOTP / HOTP 管理工具",
+    )
+    parser.add_argument("--reader", help="PC/SC 读卡器名称子串（默认自动选择 Pico）")
+    parser.add_argument("--access-code", help="OATH access code（不推荐放命令行；默认交互提示或读取 PICOKEY_OATH_CODE）")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("info", help="查看 OATH 应用信息")
+    p.set_defaults(func=cmd_info)
+
+    p = sub.add_parser("list", help="列出 OATH/TOTP 账户")
+    p.add_argument("--json", action="store_true", help="JSON 输出")
+    p.set_defaults(func=cmd_list)
+
+    p = sub.add_parser("add", help="添加或更新 TOTP/HOTP 账户")
+    p.add_argument("name", nargs="?", help="账户名，如 GitHub:user")
+    p.add_argument("secret", nargs="?", help="Base32 secret（或配合 --hex 使用十六进制）")
+    p.add_argument("--uri", help="otpauth:// URI（可替代 name/secret）")
+    p.add_argument("--issuer", help="给账户名添加 issuer 前缀")
+    p.add_argument("--type", choices=["totp", "hotp"], default="totp", help="TOTP 或 HOTP（默认 totp）")
+    p.add_argument("--algo", choices=["SHA1", "SHA256", "SHA512"], help="HMAC 算法（默认 SHA1）")
+    p.add_argument("--digits", type=int, choices=[6, 8], help="验证码位数（默认 6）")
+    p.add_argument("--counter", type=int, help="HOTP 初始计数器（默认 0）")
+    p.add_argument("--touch", action="store_true", help="生成验证码时要求按键确认")
+    p.add_argument("--hex", action="store_true", help="secret 以十六进制提供")
+    p.set_defaults(func=cmd_add)
+
+    p = sub.add_parser("code", help="生成验证码（不指定账户则生成全部）")
+    p.add_argument("name", nargs="?", help="账户名")
+    p.add_argument("--period", type=float, default=30, help="TOTP 周期秒数（默认 30）")
+    p.add_argument("--at", type=float, help="指定 Unix 时间戳（测试用）")
+    p.set_defaults(func=cmd_code)
+
+    p = sub.add_parser("delete", help="删除账户")
+    p.add_argument("name", help="账户名")
+    p.add_argument("-y", "--yes", action="store_true", help="跳过确认")
+    p.set_defaults(func=cmd_delete)
+
+    p = sub.add_parser("rename", help="重命名账户")
+    p.add_argument("old", help="原账户名")
+    p.add_argument("new", help="新账户名")
+    p.set_defaults(func=cmd_rename)
+
+    p = sub.add_parser("reset", help="清空所有 OATH 账户和 access code")
+    p.add_argument("-y", "--yes", action="store_true", help="跳过确认")
+    p.set_defaults(func=cmd_reset)
+
+    p = sub.add_parser("set-code", help="设置/修改 OATH access code")
+    p.add_argument("--algo", choices=["SHA1", "SHA256", "SHA512"], default="SHA1", help="access code HMAC 算法")
+    p.add_argument("--new-code", help="新的 access code（默认交互输入）")
+    p.set_defaults(func=cmd_set_code)
+
+    p = sub.add_parser("clear-code", help="清除 OATH access code")
+    p.set_defaults(func=cmd_clear_code)
+    return parser
+
+
+def main() -> None:
+    parser = build_parser()
+    args = parser.parse_args()
+    try:
+        conn, name = open_connection(args.reader)
+        print(f"使用读卡器: {name}", file=sys.stderr)
+        try:
+            args.func(conn, args)
+        finally:
+            try:
+                conn.disconnect()
+            except Exception:
+                pass
+    except KeyboardInterrupt:
+        print("\n已取消。", file=sys.stderr)
+        raise SystemExit(130)
+    except Exception as exc:  # noqa: BLE001
+        print(f"错误: {exc}", file=sys.stderr)
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

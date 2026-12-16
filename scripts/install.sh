@@ -20,9 +20,10 @@ echo "== 安装 picokey 命令到 uv tool =="
 UV_DEFAULT_INDEX="${UV_DEFAULT_INDEX:-https://pypi.tuna.tsinghua.edu.cn/simple}" \
     uv tool install --python 3.12 --force "$ROOT"
 
-echo "== 安装 picokey-phy 脚本 =="
+echo "== 安装 picokey-phy / picokey-oath 脚本 =="
 install -d "$HOME/.local/bin"
 install -m 0755 "$ROOT/scripts/picokey-phy" "$HOME/.local/bin/picokey-phy"
+install -m 0755 "$ROOT/scripts/picokey-oath" "$HOME/.local/bin/picokey-oath"
 
 cat <<'EOF'
 
@@ -32,5 +33,6 @@ cat <<'EOF'
   sudo ./scripts/setup-ccid.sh
   picokey info
   picokey-phy read
-  picokey-phy preset mini
+  picokey-phy preset zero
+  picokey-oath list
 EOF

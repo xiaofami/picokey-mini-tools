@@ -1,12 +1,14 @@
 # picokey-mini-tools
 
-面向 **Pico FIDO 8.x / PicoKey Mini (RP2040)** 的小工具集：
+面向 **Pico FIDO 8.x / Waveshare RP2040-Zero 等 RP2040 板** 的小工具集：
 
 - **`picokey`**：基于最新 `python-fido2 2.3.0` 的 passkey/CTAP2.3 命令行管理工具（PIN、resident passkey、Authenticator Config 等）
 - **`picokey-phy`**：通过 CCID rescue applet 读写设备 `EF_PHY`，配置 LED 引脚/驱动、WS2812、按键确认超时
+- **`picokey-oath`**：YKOATH / TOTP / HOTP 管理工具（添加、列出、生成验证码、删除、重命名、重置、access code）
 - **`scripts/setup-ccid.sh`**：把 `2e8a:10fe` 加入系统 `libccid`，让 PC/SC 识别 Pico Key 的 CCID 接口
 - **`scripts/build-firmware.sh`**：从源码编译 Pico FIDO（默认 v8.2 / RP2040 `pico`）
 - **`scripts/flash-firmware.sh`**：将 UF2 写入处于 BOOTSEL 模式的 RP2040 设备
+- **`.github/workflows/build-firmware.yml`**：GitHub Actions 自动编译固件并上传 artifact
 
 ## 快速开始
 
@@ -26,9 +28,12 @@ sudo ./scripts/setup-ccid.sh
 picokey info
 picokey config show
 
-# 读取 EF_PHY，并应用 Mini 板 LED/按键配置
+# 读取 EF_PHY，并应用 RP2040-Zero 板 LED/按键配置
 picokey-phy read
-picokey-phy preset mini
+picokey-phy preset zero
+
+# 查看 TOTP/OATH 账户
+picokey-oath list
 ```
 
 > `install.sh` 默认会使用清华 PyPI 镜像（可通过 `UV_DEFAULT_INDEX` 覆盖），需要 `uv` 与 Python 3.11+；当前机器的 `uv` 已带 Python 3.12。
@@ -59,8 +64,8 @@ PIN 输入使用隐藏回显，不会进入 shell 历史。
 ```bash
 picokey-phy read
 
-# Mini 板预设：WS2812 / GPIO16 / GRB / 亮度 15 / 按键确认 30 秒
-picokey-phy preset mini
+# RP2040-Zero 预设：WS2812 / GPIO16 / GRB / 亮度 15 / 按键确认 30 秒
+picokey-phy preset zero
 
 # 自定义
 picokey-phy set --led-driver ws2812 --led-gpio 16 --led-order GRB \
@@ -83,6 +88,40 @@ picokey-phy set --led-driver ws2812 --led-gpio 16 --led-order GRB \
 | 黄闪（1000/100ms） | 等待按键确认 |
 | 蓝闪（1000/2000ms） | 会话挂起 / 主机释放 |
 
+## `picokey-oath` TOTP/OATH 管理
+
+```bash
+# 列出账户
+picokey-oath list
+picokey-oath info
+
+# 添加 TOTP（Base32 secret，6 位 SHA1 默认）
+picokey-oath add GitHub:alice JBSWY3DPEHPK3PXP
+
+# 支持 otpauth:// URI
+picokey-oath add --uri 'otpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXP&issuer=GitHub'
+
+# 添加 HOTP 并设置初始计数器
+picokey-oath add MyVPN <BASE32_SECRET> --type hotp --counter 0
+
+# 生成验证码（不指定账户则生成全部；HOTP 会自增计数器）
+picokey-oath code GitHub:alice
+picokey-oath code
+
+# 删除 / 重命名 / 清空
+picokey-oath delete GitHub:alice
+picokey-oath rename GitHub:alice GitHub:bob
+picokey-oath reset
+
+# OATH access code 保护
+picokey-oath set-code
+picokey-oath clear-code
+```
+
+支持算法：`SHA1` / `SHA256` / `SHA512`，位数：6 / 8 位，支持 `--touch` 要求按键确认。
+如果设备启用了 OATH access code，其他命令会自动提示输入（也可用环境变量 `PICOKEY_OATH_CODE` 提供）。
+TOTP 默认周期为 30 秒，可用 `picokey-oath code --period N` 指定其他周期。
+
 ## 编译与刷写固件
 
 ```bash
@@ -94,6 +133,14 @@ picokey-phy set --led-driver ws2812 --led-gpio 16 --led-order GRB \
 ```
 
 详见 [docs/BUILD.md](docs/BUILD.md)。需要彻底清空旧数据时，可先刷 `universal_flash_nuke.uf2` 再刷 Pico FIDO。
+
+### GitHub Actions 自动编译
+
+仓库包含 `.github/workflows/build-firmware.yml`：
+
+- 在 Actions 页面手动触发 `Build Pico FIDO Firmware`，可指定 `fido_tag`、`pico_board`（`pico` / `pico2`）、`pico_sdk_tag`、`vidpid`、`force_button_wait`
+- 推送 `firmware-*` 标签时自动编译并创建/更新 GitHub Release
+- 每周一自动编译一次，产物通过 Actions artifact 下载
 
 ## 安全说明
 
