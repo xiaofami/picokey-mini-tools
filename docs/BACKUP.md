@@ -62,4 +62,14 @@ picokey-flash-restore picokey-flash-YYYYmmdd-HHMMSS.uf2
 
 ## 从原始镜像提取凭据？
 
-`.bin` 是整片 Flash 的原始数据，可用 `picokey`/固件源码的格式分析文件系统。Pico FIDO 8 的部分存储内容使用基于设备/固件密钥的加密或派生（PIN/OATH 等），但整片备份已经保存了所有密文和密钥材料，配合 PIN 或原设备可在需要时做离线分析/恢复。
+`.bin` 是整片 Flash 的原始数据，可用离线工具 `picokey-flash-extract` 只读解析（不会修改备份）：
+
+```bash
+# 不需要 PIN：仅查看 Flash/容器/OATH 结构概要，不输出 secret/私钥
+picokey-flash-extract picokey-flash-YYYYmmdd-HHMMSS.bin --structure-only
+
+# 验证 PIN 后提取 resident passkey 与 OATH/TOTP/HOTP
+picokey-flash-extract picokey-flash-YYYYmmdd-HHMMSS.bin -o backup-credentials.txt
+```
+
+在 Pico FIDO 8.2 中，`EF_KEY_DEV` 由设备 UID 与 PIN 加密保护，keydev 再用于解密 resident passkey 容器；OATH/OTP 密钥则绑定设备序列号（与 FIDO PIN 无关）。没有 PIN 时只能用 `--structure-only` 看结构；输入 PIN（默认隐藏输入，或显式 `--pin-env VAR`）后可导出凭据。输出包含私钥/TOTP secret，请使用 `600` 权限文件并妥善离线保存。详细用法、退出码与 JSON schema 见 [FLASH-EXTRACT.md](FLASH-EXTRACT.md)。

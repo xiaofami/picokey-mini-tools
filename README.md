@@ -5,6 +5,7 @@
 - **`picokey`**：基于最新 `python-fido2 2.3.0` 的 passkey/CTAP2.3 命令行管理工具（PIN、resident passkey、Authenticator Config 等）
 - **`picokey-phy`**：通过 CCID rescue applet 读写设备 `EF_PHY`，配置 LED 引脚/驱动、WS2812、按键确认超时
 - **`picokey-oath`**：YKOATH / TOTP / HOTP 管理工具（添加、列出、生成验证码、删除、重命名、重置、access code）
+- **`picokey-flash-extract`**：离线只读解析 RP2040 整片 Flash 备份 `.bin`，验证 PIN 后导出 Pico FIDO 8.2 的 resident passkey 与 OATH/TOTP/HOTP（支持 `--json`、`--output`、`--structure-only`）
 - **`scripts/setup-ccid.sh`**：把 `2e8a:10fe` 加入系统 `libccid`，让 PC/SC 识别 Pico Key 的 CCID 接口
 - **`scripts/build-firmware.sh`**：从源码编译 Pico FIDO（默认 v8.2 / RP2040 `pico`）
 - **`scripts/flash-firmware.sh`**：将 UF2 写入处于 BOOTSEL 模式的 RP2040 设备
@@ -20,7 +21,7 @@
 git clone https://github.com/xiaofami/picokey-mini-tools.git
 cd picokey-mini-tools
 
-# 安装 picokey（uv tool）与 picokey-phy 脚本
+# 安装 picokey（uv tool，同时自动安装 picokey-flash-extract）与 picokey-phy 等脚本
 ./scripts/install.sh
 
 # 让 PC/SC 识别 Pico Key 的 CCID / rescue 接口
@@ -169,13 +170,27 @@ picokey-flash-backup
 picokey-flash-restore picokey-flash-YYYYmmdd-HHMMSS.uf2
 ```
 
-详见 [docs/BACKUP.md](docs/BACKUP.md)。备份包含敏感数据，请勿公开分享。
+离线查看备份结构 / 提取凭据（`--structure-only` 不需要 PIN 且不输出 secret）：
+
+```bash
+# 只读查看 Flash、容器与 OATH 结构概要
+picokey-flash-extract picokey-flash-YYYYmmdd-HHMMSS.bin --structure-only
+
+# 交互输入 PIN 后提取 resident passkey 与 OATH/TOTP/HOTP（输出含私钥/TOTP secret）
+picokey-flash-extract picokey-flash-YYYYmmdd-HHMMSS.bin -o backup-credentials.txt
+picokey-flash-extract picokey-flash-YYYYmmdd-HHMMSS.bin --json
+```
+
+`--output` 会强制文件权限为 `0600`，不向 stdout 重复输出；`--pin-env VAR` 可从显式指定的环境变量读取 PIN（不自动读取默认变量）。备份与提取输出均为敏感数据，请勿公开分享。
+
+详见 [docs/BACKUP.md](docs/BACKUP.md) 与 [docs/FLASH-EXTRACT.md](docs/FLASH-EXTRACT.md)。
 
 ## 硬件参考
 
 - RP2040-Zero 引脚/尺寸/产品图：[docs/RP2040-ZERO.md](docs/RP2040-ZERO.md)
 - LED 与 EF_PHY 配置说明：[docs/LED.md](docs/LED.md)
 - 整片 Flash 备份/恢复：[docs/BACKUP.md](docs/BACKUP.md)
+- 离线解析 Flash 备份并提取凭据：[docs/FLASH-EXTRACT.md](docs/FLASH-EXTRACT.md)
 
 ## 安全说明
 
