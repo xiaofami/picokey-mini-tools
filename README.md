@@ -8,7 +8,9 @@
 - **`scripts/setup-ccid.sh`**：把 `2e8a:10fe` 加入系统 `libccid`，让 PC/SC 识别 Pico Key 的 CCID 接口
 - **`scripts/build-firmware.sh`**：从源码编译 Pico FIDO（默认 v8.2 / RP2040 `pico`）
 - **`scripts/flash-firmware.sh`**：将 UF2 写入处于 BOOTSEL 模式的 RP2040 设备
-- **`.github/workflows/build-firmware.yml`**：GitHub Actions 自动编译固件并上传 artifact
+- **`picokey-flash-backup` / `picokey-flash-restore`**：利用 RP2040 BOOTSEL/PICOBOOT 导出/恢复整片 Flash（升级前备份凭据）
+- **`scripts/install-picotool.sh`**：安装 picotool（预编译或源码编译）
+- **`.github/workflows/build-firmware.yml`**：GitHub Actions 自动跟随上游最新稳定 tag 编译固件并发布到 GitHub Releases
 
 ## 快速开始
 
@@ -134,13 +136,40 @@ TOTP 默认周期为 30 秒，可用 `picokey-oath code --period N` 指定其他
 
 详见 [docs/BUILD.md](docs/BUILD.md)。需要彻底清空旧数据时，可先刷 `universal_flash_nuke.uf2` 再刷 Pico FIDO。
 
-### GitHub Actions 自动编译
+### GitHub Actions 自动编译与发布
 
 仓库包含 `.github/workflows/build-firmware.yml`：
 
-- 在 Actions 页面手动触发 `Build Pico FIDO Firmware`，可指定 `fido_tag`、`pico_board`（`pico` / `pico2`）、`pico_sdk_tag`、`vidpid`、`force_button_wait`
-- 推送 `firmware-*` 标签时自动编译并创建/更新 GitHub Release
-- 每周一自动编译一次，产物通过 Actions artifact 下载
+- `fido_tag` 默认 `auto`：自动从上游 `polhenarejos/pico-fido` 解析最新稳定 tag（`vX.Y` 格式）
+- 每周一自动检查并编译一次；上游出新稳定版本时，自动创建 GitHub Release：`firmware-vX.Y`，并把 UF2 上传到该 Release 的 Assets
+- 如果对应 Release 已存在则跳过发布，只更新 Actions artifact（`pico-fido-firmware-<board>-<tag>`）
+- 也支持在 Actions 页面手动触发，指定 `fido_tag`、`pico_board`（`pico` / `pico2`）、`pico_sdk_tag`、`vidpid`、`force_button_wait`
+- 推送 `firmware-*` 标签时立即编译并发布到对应 tag 的 Release
+
+## 升级前备份：整片 Flash 导出/恢复
+
+RP2040 无硬件读保护，可在 BOOTSEL 模式下用 `picotool` 直接导出整片 Flash，包含 PIN、resident passkey、OATH/OTP 和配置：
+
+```bash
+# 安装 picotool（预编译或源码编译）
+./scripts/install-picotool.sh
+
+# 设备运行中：自动请求重启到 BOOTSEL（需按设备按键）
+picokey-flash-backup --reboot
+
+# 设备已在 BOOTSEL 模式
+picokey-flash-backup
+```
+
+会生成 `.uf2`（可恢复镜像）、`.bin`（原始 Flash）和 `.sha256`。
+
+恢复（整片写回，包含旧固件与凭据）：
+
+```bash
+picokey-flash-restore picokey-flash-YYYYmmdd-HHMMSS.uf2
+```
+
+详见 [docs/BACKUP.md](docs/BACKUP.md)。备份包含敏感数据，请勿公开分享。
 
 ## 安全说明
 

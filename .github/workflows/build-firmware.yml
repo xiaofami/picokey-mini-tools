@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       fido_tag:
-        description: "Pico FIDO git tag"
+        description: "Pico FIDO git tag, or auto = latest upstream stable vX.Y"
         required: true
-        default: "v8.2"
+        default: "auto"
       pico_board:
         description: "Pico board (pico / pico2)"
         required: true
@@ -60,15 +60,28 @@ jobs:
           INPUT_VIDPID: ${{ inputs.vidpid }}
           INPUT_FORCE_BUTTON_WAIT: ${{ inputs.force_button_wait }}
         run: |
-          echo "FIDO_TAG=${INPUT_FIDO_TAG:-v8.2}" >> "$GITHUB_ENV"
+          set -euo pipefail
+          FIDO_TAG="${INPUT_FIDO_TAG:-auto}"
+          if [ "$FIDO_TAG" = "auto" ]; then
+            FIDO_TAG="$(git ls-remote --tags --refs https://github.com/polhenarejos/pico-fido.git 'refs/tags/v*' \
+              | awk '{print $2}' | sed 's#refs/tags/##' \
+              | grep -E '^v[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+            if [ -z "$FIDO_TAG" ]; then
+              echo "无法解析上游最新稳定 tag" >&2
+              exit 1
+            fi
+          fi
+          echo "FIDO_TAG=$FIDO_TAG" >> "$GITHUB_ENV"
           echo "PICO_BOARD=${INPUT_PICO_BOARD:-pico}" >> "$GITHUB_ENV"
           echo "PICO_SDK_TAG=${INPUT_PICO_SDK_TAG:-2.3.1}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=firmware-$FIDO_TAG" >> "$GITHUB_ENV"
           if [ -n "${INPUT_VIDPID:-}" ]; then
             echo "VIDPID=${INPUT_VIDPID}" >> "$GITHUB_ENV"
           fi
           if [ "${INPUT_FORCE_BUTTON_WAIT:-false}" = "true" ]; then
             echo "FORCE_BUTTON_WAIT=1" >> "$GITHUB_ENV"
           fi
+          echo "Resolved FIDO_TAG=$FIDO_TAG, board=${INPUT_PICO_BOARD:-pico}"
 
       - name: Build firmware
         run: ./scripts/build-firmware.sh
@@ -83,15 +96,20 @@ jobs:
           path: out/*.uf2
           if-no-files-found: error
 
-      - name: Publish release (firmware-* tags)
-        if: startsWith(github.ref, 'refs/tags/firmware-')
+      - name: Publish GitHub Release if new version
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" out/*.uf2 --clobber
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [[ "$GITHUB_REF_NAME" == firmware-* ]]; then
+            TAG="$GITHUB_REF_NAME"
           else
-            gh release create "$GITHUB_REF_NAME" out/*.uf2 \
-              --title "Pico FIDO firmware $GITHUB_REF_NAME" \
-              --notes "Automated build of Pico FIDO ${FIDO_TAG} for ${PICO_BOARD}."
+            TAG="$RELEASE_TAG"
           fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，跳过创建。"
+            exit 0
+          fi
+          gh release create "$TAG" out/*.uf2 \
+            --title "Pico FIDO firmware $TAG" \
+            --notes "Automated build of Pico FIDO ${FIDO_TAG} for ${PICO_BOARD} (Pico SDK ${PICO_SDK_TAG})."

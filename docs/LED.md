@@ -54,7 +54,7 @@ WS2812 色彩顺序：`RGB=0, RBG=1, GRB=2, GBR=3, BRG=4, BGR=5`，常见 WS2812
 
 | 模式 | 颜色 | 亮/灭时间 | 含义 |
 |---|---|---|---|
-| `MODE_NOT_MOUNTED` | 红 | 500ms / 500ms | 未挂载 / 启动中 |
+| `MODE_NOT_MOUNTED` | 红 | 500ms / 500ms | 刚上电尚未被主机 FIDO/CCID 会话访问（“未挂载”）；主机访问后转绿/蓝 |
 | `MODE_MOUNTED` | 绿 | 500ms / 500ms | 已挂载、空闲待命 |
 | `MODE_PROCESSING` | 绿 | 50ms / 50ms | 正在处理命令 |
 | `MODE_BUTTON` | 黄 | 1000ms / 100ms | 等待按键确认（到达 `UP_BTN` 超时或按键后恢复） |

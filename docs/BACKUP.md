@@ -1,0 +1,63 @@
+# 整片 Flash 备份与恢复（RP2040 无安全保护特性）
+
+RP2040 没有 RP2350/ESP32-S3 的安全启动和 OTP 密钥保护，处于 BOOTSEL 模式时可以通过 PICOBOOT 直接读出整片 Flash。这可以用来在升级固件前做**整机快照备份**：
+
+- 备份内容：boot2、Pico FIDO 固件、EF_PHY 配置、PIN、resident passkey、OATH/TOTP、OTP 插槽等全部 Flash 数据
+- 恢复后：设备回到备份时的完整状态（包括旧固件）
+- 备份文件包含敏感数据：请设置 `600` 权限并离线妥善保存，不要提交到公开仓库
+
+## 安装 picotool
+
+```bash
+./scripts/install-picotool.sh
+```
+
+优先使用官方预编译包；如果系统 glibc 较旧（比如银河麒麟 V10），会自动改为从源码编译（需要 `libusb-1.0-0-dev`）。
+
+## 备份
+
+### 方式 A：设备已在 BOOTSEL 模式
+
+拔下设备 → 按住 BOOTSEL → 插上 USB → 出现 `RPI-RP2` 后：
+
+```bash
+picokey-flash-backup
+```
+
+默认生成：
+
+- `picokey-flash-YYYYmmdd-HHMMSS.uf2`：可恢复的 UF2 整片镜像
+- `picokey-flash-YYYYmmdd-HHMMSS.bin`：原始 Flash 二进制（便于检查/提取）
+- `picokey-flash-YYYYmmdd-HHMMSS.sha256`：校验值
+
+### 方式 B：设备当前正常运行
+
+```bash
+picokey-flash-backup --reboot
+```
+
+会通过 rescue 接口请求重启进入 BOOTSEL（需要按一下设备上的 BOOTSEL/BOOT 键确认），等 `picotool` 检测到设备后自动备份。
+
+## 恢复
+
+设备进入 BOOTSEL 模式后：
+
+```bash
+picokey-flash-restore picokey-flash-YYYYmmdd-HHMMSS.uf2
+```
+
+确认后会调用 `picotool load -v -x` 写入整片 Flash 并重启。
+
+> 注意：整片恢复会把固件也恢复到备份时的版本。如果升级后只是想退回旧状态，这个方式最稳妥。
+> 恢复只能在**同一块板子**上保证有效（Pico FIDO 的密钥派生与设备/存储绑定）；不要期望把备份恢复到另一块 RP2040 上就能直接使用。
+
+## 升级前建议流程
+
+1. 先做一次 `picokey-flash-backup --reboot`
+2. 检查备份文件大小与 sha256
+3. 再执行 `scripts/build-firmware.sh` 或刷写新固件
+4. 如果升级后发现凭据丢失/异常，进入 BOOTSEL 模式用 `picokey-flash-restore` 整片恢复
+
+## 从原始镜像提取凭据？
+
+`.bin` 是整片 Flash 的原始数据，可用 `picokey`/固件源码的格式分析文件系统。Pico FIDO 8 的部分存储内容使用基于设备/固件密钥的加密或派生（PIN/OATH 等），但整片备份已经保存了所有密文和密钥材料，配合 PIN 或原设备可在需要时做离线分析/恢复。

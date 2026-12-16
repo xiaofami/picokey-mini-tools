@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# 在 BOOTSEL 模式下把整片 Flash 备份写回 RP2040 设备。
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+用法: picokey-flash-restore [--reboot] [-y] backup.uf2
+
+  --reboot   如果设备不在 BOOTSEL 模式，尝试通过 picokey-phy bootsel 重启（需按设备按键）
+  -y         跳过确认
+EOF
+}
+
+REBOOT=0
+YES=0
+BACKUP=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --reboot) REBOOT=1; shift ;;
+        -y|--yes) YES=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        -*) echo "未知参数: $1" >&2; usage >&2; exit 1 ;;
+        *) BACKUP="$1"; shift ;;
+    esac
+done
+
+if [ -z "$BACKUP" ] || [ ! -f "$BACKUP" ]; then
+    echo "找不到备份文件: ${BACKUP:-<未指定>}" >&2
+    usage >&2
+    exit 1
+fi
+if ! command -v picotool >/dev/null 2>&1; then
+    echo "未找到 picotool，请先运行 ./scripts/install-picotool.sh" >&2
+    exit 1
+fi
+
+if ! picotool info >/dev/null 2>&1; then
+    if [ "$REBOOT" -eq 1 ] && command -v picokey-phy >/dev/null 2>&1; then
+        echo "设备不在 BOOTSEL 模式，尝试通过 rescue 接口重启..."
+        picokey-phy bootsel || true
+        for _ in $(seq 1 40); do
+            if picotool info >/dev/null 2>&1; then break; fi
+            sleep 0.5
+        done
+    fi
+fi
+
+if ! picotool info >/dev/null 2>&1; then
+    echo "未检测到处于 BOOTSEL 模式的 RP 设备。" >&2
+    echo "请按住 BOOTSEL 键重新插上 USB（出现 RPI-RP2）后重试。" >&2
+    exit 1
+fi
+
+if [ "$YES" -ne 1 ]; then
+    echo "!! 这会用备份覆盖整片 Flash（含当前固件、PIN、passkey、OATH/OTP）!!"
+    ans="$(read -r -p '输入 RESTORE 确认: ' x && echo "$x")"
+    if [ "$ans" != "RESTORE" ]; then
+        echo "已取消。"
+        exit 1
+    fi
+fi
+
+echo "== 写入 $BACKUP 到设备 =="
+picotool load -v -x "$BACKUP"
+echo "恢复完成，设备正在重启。"

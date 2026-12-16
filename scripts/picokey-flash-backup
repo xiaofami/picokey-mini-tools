@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# 在 BOOTSEL 模式下用 picotool 导出 RP2040 整片 Flash（包含 PIN/passkey/OATH/配置），
+# 利用 RP2040 无硬件读保护的特点做离线备份。
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+用法: picokey-flash-backup [--reboot] [output.uf2]
+
+  --reboot     如果设备不在 BOOTSEL 模式，尝试通过 picokey-phy bootsel 重启（需按设备按键）
+  output.uf2   输出文件名（默认: picokey-flash-YYYYmmdd-HHMMSS.uf2）
+EOF
+}
+
+REBOOT=0
+OUT=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --reboot) REBOOT=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        -*) echo "未知参数: $1" >&2; usage >&2; exit 1 ;;
+        *) OUT="$1"; shift ;;
+    esac
+done
+
+if ! command -v picotool >/dev/null 2>&1; then
+    echo "未找到 picotool，请先运行 ./scripts/install-picotool.sh" >&2
+    exit 1
+fi
+
+if ! picotool info >/dev/null 2>&1; then
+    if [ "$REBOOT" -eq 1 ] && command -v picokey-phy >/dev/null 2>&1; then
+        echo "设备不在 BOOTSEL 模式，尝试通过 rescue 接口重启..."
+        picokey-phy bootsel || true
+        for _ in $(seq 1 40); do
+            if picotool info >/dev/null 2>&1; then break; fi
+            sleep 0.5
+        done
+    fi
+fi
+
+if ! picotool info >/dev/null 2>&1; then
+    echo "未检测到处于 BOOTSEL 模式的 RP 设备。" >&2
+    echo "请拔下设备，按住 BOOTSEL 键再插上 USB（出现 RPI-RP2），然后重试。" >&2
+    echo "也可以加 --reboot 尝试由工具触发重启（需要按设备按键确认）。" >&2
+    exit 1
+fi
+
+if [ -z "$OUT" ]; then
+    OUT="picokey-flash-$(date +%Y%m%d-%H%M%S).uf2"
+fi
+case "$OUT" in
+    *.uf2) ;;
+    *) OUT="${OUT}.uf2" ;;
+esac
+
+umask 077
+echo "== 导出整片 Flash 到 $OUT =="
+picotool save -a -v "$OUT"
+
+RAW="${OUT%.uf2}.bin"
+python3 - "$OUT" "$RAW" <<'PY'
+import struct, sys
+uf2, raw = sys.argv[1], sys.argv[2]
+data = open(uf2, "rb").read()
+chunks = {}
+base = None
+for off in range(0, len(data), 512):
+    blk = data[off:off + 512]
+    if len(blk) < 512:
+        break
+    m0, m1, flags, addr, size, num, total, fam = struct.unpack("<8I", blk[:32])
+    if m0 != 0x0A324655 or m1 != 0x9E5D5157:
+        continue
+    if base is None or addr < base:
+        base = addr
+    chunks[addr] = blk[32:32 + size]
+if not chunks:
+    raise SystemExit("UF2 中没有有效数据块")
+end = max(a + len(c) for a, c in chunks.items())
+buf = bytearray(end - base)
+for a, c in chunks.items():
+    buf[a - base:a - base + len(c)] = c
+open(raw, "wb").write(buf)
+print(f"已生成原始镜像 {raw} ({len(buf)} 字节, base=0x{base:08x})")
+PY
+
+chmod 600 "$OUT" "$RAW"
+sha256sum "$OUT" "$RAW" > "${OUT%.uf2}.sha256"
+chmod 600 "${OUT%.uf2}.sha256"
+echo
+echo "备份完成:"
+ls -lh "$OUT" "$RAW" "${OUT%.uf2}.sha256"
+cat "${OUT%.uf2}.sha256"
+echo
+echo "注意: 备份包含设备 PIN/passkey/OATH/OTP 等敏感数据，请妥善保管，不要上传公开仓库。"
+echo "恢复方法: picokey-flash-restore $OUT"

@@ -20,10 +20,19 @@ echo "== 安装 picokey 命令到 uv tool =="
 UV_DEFAULT_INDEX="${UV_DEFAULT_INDEX:-https://pypi.tuna.tsinghua.edu.cn/simple}" \
     uv tool install --python 3.12 --force "$ROOT"
 
-echo "== 安装 picokey-phy / picokey-oath 脚本 =="
+echo "== 安装 picokey-phy / picokey-oath / flash 备份脚本 =="
 install -d "$HOME/.local/bin"
 install -m 0755 "$ROOT/scripts/picokey-phy" "$HOME/.local/bin/picokey-phy"
 install -m 0755 "$ROOT/scripts/picokey-oath" "$HOME/.local/bin/picokey-oath"
+install -m 0755 "$ROOT/scripts/picokey-flash-backup" "$HOME/.local/bin/picokey-flash-backup"
+install -m 0755 "$ROOT/scripts/picokey-flash-restore" "$HOME/.local/bin/picokey-flash-restore"
+
+if [ "${PICOKEY_SKIP_PICOTOOL:-0}" != "1" ]; then
+    if ! command -v picotool >/dev/null 2>&1 || ! picotool version >/dev/null 2>&1; then
+        echo "== 安装 picotool =="
+        "$ROOT/scripts/install-picotool.sh" || echo "警告: picotool 安装失败，可稍后运行 ./scripts/install-picotool.sh"
+    fi
+fi
 
 cat <<'EOF'
 
@@ -35,4 +44,5 @@ cat <<'EOF'
   picokey-phy read
   picokey-phy preset zero
   picokey-oath list
+  picokey-flash-backup --reboot
 EOF
