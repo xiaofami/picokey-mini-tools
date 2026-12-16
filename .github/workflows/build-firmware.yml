@@ -1,0 +1,97 @@
+name: Build Pico FIDO Firmware
+
+on:
+  workflow_dispatch:
+    inputs:
+      fido_tag:
+        description: "Pico FIDO git tag"
+        required: true
+        default: "v8.2"
+      pico_board:
+        description: "Pico board (pico / pico2)"
+        required: true
+        default: "pico"
+        type: choice
+        options:
+          - pico
+          - pico2
+      pico_sdk_tag:
+        description: "Pico SDK git tag"
+        required: true
+        default: "2.3.1"
+      vidpid:
+        description: "Optional VIDPID preset (empty = default 2e8a:10fe)"
+        required: false
+        default: ""
+      force_button_wait:
+        description: "Force physical button confirmation"
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - "firmware-*"
+  schedule:
+    - cron: "0 3 * * 1"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install ARM toolchain and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake git pkg-config \
+            gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
+
+      - name: Resolve build parameters
+        id: params
+        env:
+          INPUT_FIDO_TAG: ${{ inputs.fido_tag }}
+          INPUT_PICO_BOARD: ${{ inputs.pico_board }}
+          INPUT_PICO_SDK_TAG: ${{ inputs.pico_sdk_tag }}
+          INPUT_VIDPID: ${{ inputs.vidpid }}
+          INPUT_FORCE_BUTTON_WAIT: ${{ inputs.force_button_wait }}
+        run: |
+          echo "FIDO_TAG=${INPUT_FIDO_TAG:-v8.2}" >> "$GITHUB_ENV"
+          echo "PICO_BOARD=${INPUT_PICO_BOARD:-pico}" >> "$GITHUB_ENV"
+          echo "PICO_SDK_TAG=${INPUT_PICO_SDK_TAG:-2.3.1}" >> "$GITHUB_ENV"
+          if [ -n "${INPUT_VIDPID:-}" ]; then
+            echo "VIDPID=${INPUT_VIDPID}" >> "$GITHUB_ENV"
+          fi
+          if [ "${INPUT_FORCE_BUTTON_WAIT:-false}" = "true" ]; then
+            echo "FORCE_BUTTON_WAIT=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build firmware
+        run: ./scripts/build-firmware.sh
+
+      - name: Show firmware checksum
+        run: sha256sum out/*.uf2
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-fido-firmware-${{ env.PICO_BOARD }}-${{ env.FIDO_TAG }}
+          path: out/*.uf2
+          if-no-files-found: error
+
+      - name: Publish release (firmware-* tags)
+        if: startsWith(github.ref, 'refs/tags/firmware-')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" out/*.uf2 --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" out/*.uf2 \
+              --title "Pico FIDO firmware $GITHUB_REF_NAME" \
+              --notes "Automated build of Pico FIDO ${FIDO_TAG} for ${PICO_BOARD}."
+          fi
