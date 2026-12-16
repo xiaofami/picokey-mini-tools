@@ -215,6 +215,24 @@ def _flash_from_bundle(bundle) -> FlashImage:
     return FlashImage(make_flash_image(bundle.flash_records))
 
 
+def _resident_objects(
+    fx: dict,
+    *,
+    omit: frozenset[int] = frozenset(),
+) -> dict[int, bytes]:
+    objects = {
+        OBJECT_RP_ID_HASH: fx["rp_hash"],
+        OBJECT_CLIENT_ID: fx["client_id"],
+        OBJECT_CREDENTIAL: fx["envelope"],
+        OBJECT_PUBLIC_KEY: fx["cose"],
+        OBJECT_METADATA: fx["state"],
+        OBJECT_STATE: fx["state"],
+    }
+    for key in omit:
+        objects.pop(key, None)
+    return objects
+
+
 class RootResolutionTests(unittest.TestCase):
     def test_primary_and_legacy_candidates_match_object_provider(self):
         roots = ct.resolve_fido_roots(SERIAL_HASH, KEYDEV)
@@ -906,6 +924,88 @@ class ResidentExtractionTests(unittest.TestCase):
         with self.assertRaises(ct.ContainerIntegrityError) as ctx:
             ct.extract_resident_credentials(image, SERIAL_HASH, KEYDEV)
         self.assertIn("slot=0", str(ctx.exception))
+
+    def test_newer_manifest_missing_object_rejected_without_older_fallback(self):
+        old = _native_fixture(slot=0, rp_id="old-missing.example")
+        new = _native_fixture(slot=0, rp_id="new-missing.example")
+        old_bundle = build_resident_container(
+            0,
+            manifest_slot=0,
+            manifest_root=KBASE,
+            public_root=KBASE,
+            secret_root=KEYDEV,
+            generation=1,
+            objects=_resident_objects(old),
+        )
+        # current manifest（generation=2）缺少 OBJECT_CREDENTIAL，旧 manifest 完整
+        new_bundle = build_resident_container(
+            0,
+            manifest_slot=1,
+            manifest_root=KBASE,
+            public_root=KBASE,
+            secret_root=KEYDEV,
+            generation=2,
+            previous_generation=1,
+            objects=_resident_objects(new, omit=frozenset({OBJECT_CREDENTIAL})),
+        )
+        image = FlashImage(
+            make_flash_image(_combine_bundles(old_bundle, new_bundle))
+        )
+        with self.assertRaises(ct.ContainerIntegrityError) as ctx:
+            ct.extract_resident_credentials(image, SERIAL_HASH, KEYDEV)
+        msg = str(ctx.exception)
+        self.assertIn("slot=0", msg)
+        self.assertIn(f"object_type={OBJECT_CREDENTIAL}", msg)
+        self.assertNotIn(KEYDEV.hex(), msg)
+        self.assertNotIn(old["envelope"].hex(), msg)
+        self.assertNotIn(new["envelope"].hex(), msg)
+        self.assertNotIn(old["plaintext"].hex(), msg)
+        self.assertNotIn(new["plaintext"].hex(), msg)
+
+    def test_newer_manifest_unseal_failure_falls_back_to_older(self):
+        old = _native_fixture(slot=0, rp_id="old-fallback.example")
+        new = _native_fixture(slot=0, rp_id="new-fallback.example")
+        old_bundle = build_resident_container(
+            0,
+            manifest_slot=0,
+            manifest_root=KBASE,
+            public_root=KBASE,
+            secret_root=KEYDEV,
+            generation=1,
+            objects=_resident_objects(old),
+        )
+        new_bundle = build_resident_container(
+            0,
+            manifest_slot=1,
+            manifest_root=KBASE,
+            public_root=KBASE,
+            secret_root=KEYDEV,
+            generation=2,
+            previous_generation=1,
+            objects=_resident_objects(new),
+        )
+        # 保留 current manifest/descriptor 与 record header，仅篡改 record 末尾
+        # tag，使 parse_record 通过但 unseal_record 失败。
+        tampered_new: list[tuple[int, bytes]] = []
+        for fid, payload in new_bundle.flash_records:
+            if fid in new_bundle.record_payloads:
+                raw = bytearray(payload)
+                raw[-1] ^= 0x01
+                tampered_new.append((fid, bytes(raw)))
+            else:
+                tampered_new.append((fid, payload))
+        combined = _combine_bundles(old_bundle)
+        existing_fids = {fid for fid, _ in combined}
+        combined.extend(
+            (fid, payload)
+            for fid, payload in tampered_new
+            if fid not in existing_fids
+        )
+        image = FlashImage(make_flash_image(combined))
+        creds = ct.extract_resident_credentials(image, SERIAL_HASH, KEYDEV)
+        self.assertEqual(len(creds), 1)
+        self.assertEqual(creds[0].rp_id, old["rp_id"])
+        self.assertNotEqual(creds[0].rp_id, new["rp_id"])
 
     def test_legacy_provider_root_fallback(self):
         fx = _native_fixture(slot=2, rp_id="legacy.example")

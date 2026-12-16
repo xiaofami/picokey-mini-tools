@@ -1526,16 +1526,26 @@ def _extract_slot_credential(
                     f"object_type={desc.object_type})"
                 )
 
-    # 镜像 file_object_container_read：优先 current（较新 generation），
-    # 若某对象在该 manifest 中 unseal 失败，则尝试另一份有效 manifest。
+    # 镜像 file_object_container_read：以 current（generation 最高的有效
+    # manifest，即 valid_manifests[0]）为准。若 current 缺少目标对象 descriptor，
+    # 直接返回 None，禁止跨 generation 回退到旧 manifest；仅当 current 存在该
+    # descriptor 但 record 读取/unseal 失败时，才尝试其余旧有效 manifest 中包含
+    # 同一 object_type descriptor 的候选。
+    current_manifest = valid_manifests[0][1]
+
     def read_object(object_type: int) -> Optional[bytes]:
-        found_any = False
-        last_error: Optional[ContainerError] = None
-        for _ms, manifest in valid_manifests:
+        current_desc = current_manifest.find(object_type, 0)
+        if current_desc is None:
+            return None
+        candidates: list[tuple[Manifest, ObjectDescriptor]] = [
+            (current_manifest, current_desc)
+        ]
+        for _ms, manifest in valid_manifests[1:]:
             desc = manifest.find(object_type, 0)
-            if desc is None:
-                continue
-            found_any = True
+            if desc is not None:
+                candidates.append((manifest, desc))
+        last_error: Optional[ContainerError] = None
+        for manifest, desc in candidates:
             if desc.record_id > 0xFFFF:
                 last_error = ContainerIntegrityError(
                     f"record_id 超出范围 (slot={slot}, object_type={object_type})"
@@ -1559,9 +1569,11 @@ def _extract_slot_credential(
             except ContainerError as exc:
                 last_error = exc
                 continue
-        if found_any and last_error is not None:
-            raise last_error
-        return None
+        if last_error is None:
+            last_error = ContainerIntegrityError(
+                f"record 读取失败 (slot={slot}, object_type={object_type})"
+            )
+        raise last_error
 
     state_raw = read_object(FIDO_RESIDENT_OBJECT_STATE)
     if state_raw is not None:

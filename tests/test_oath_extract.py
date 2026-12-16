@@ -205,7 +205,13 @@ def _build_oath_container(
     corrupt_manifest: bool = False,
     credential_desc_override: dict | None = None,
     metadata_desc_override: dict | None = None,
+    omit_objects: set[int] | None = None,
 ) -> dict:
+    omitted = set(omit_objects or ())
+    if omitted - {OBJ_CREDENTIAL, OBJ_METADATA}:
+        raise ValueError("omit_objects 只支持 OBJ_CREDENTIAL/OBJ_METADATA")
+    if omitted >= {OBJ_CREDENTIAL, OBJ_METADATA}:
+        raise ValueError("不能同时省略全部对象")
     if key_plain is None:
         key_plain = _oath_key_plain(
             account_type="TOTP",
@@ -293,8 +299,13 @@ def _build_oath_container(
         tampered[-1] ^= 0x01
         meta_raw = bytes(tampered)
 
+    descriptors = [
+        desc
+        for desc in (desc_cred, desc_meta)
+        if desc["object_type"] not in omitted
+    ]
     manifest_raw = build_pkoc_manifest(
-        [desc_cred, desc_meta],
+        descriptors,
         root=root,
         namespace_id=OATH_NS,
         container_kind=OATH_KIND,
@@ -313,8 +324,10 @@ def _build_oath_container(
     records.append(
         (_manifest_fid_local(slot, manifest_slot), manifest_raw)
     )
-    records.append((cred_fid, cred_raw))
-    records.append((meta_fid, meta_raw))
+    if OBJ_CREDENTIAL not in omitted:
+        records.append((cred_fid, cred_raw))
+    if OBJ_METADATA not in omitted:
+        records.append((meta_fid, meta_raw))
     return {
         "records": records,
         "marker": _marker_local(slot),
@@ -813,6 +826,106 @@ class OathContainerTests(unittest.TestCase):
         self.assertEqual(accounts[0].secret, SECRET_TOTP_SHA256)
         self.assertEqual(accounts[0].algorithm, "SHA256")
         self.assertEqual(accounts[0].digits, 8)
+
+    def test_newer_manifest_missing_object_rejected_without_fallback(self):
+        old_key = _oath_key_plain(
+            account_type="TOTP",
+            algorithm=1,
+            digits=6,
+            secret=SECRET_TOTP_SHA1,
+        )
+        new_key = _oath_key_plain(
+            account_type="TOTP",
+            algorithm=2,
+            digits=8,
+            secret=SECRET_TOTP_SHA256,
+        )
+        for omitted, expected_type in (
+            (OBJ_METADATA, OBJ_METADATA),
+            (OBJ_CREDENTIAL, OBJ_CREDENTIAL),
+        ):
+            with self.subTest(omit=omitted):
+                ms0 = _build_oath_container(
+                    slot=0,
+                    name="old-account",
+                    key_plain=old_key,
+                    manifest_slot=0,
+                    generation=1,
+                )
+                ms1 = _build_oath_container(
+                    slot=0,
+                    name="new-account",
+                    key_plain=new_key,
+                    manifest_slot=1,
+                    generation=2,
+                    omit_objects={omitted},
+                )
+                with self.assertRaises(oe.OathRecordError) as ctx:
+                    oe.extract_oath(
+                        _flash(_combine_records(ms0["records"], ms1["records"])),
+                        SERIAL_HASH,
+                    )
+                msg = str(ctx.exception)
+                self.assertIn("slot=0", msg)
+                self.assertIn(f"object_type={expected_type}", msg)
+                self.assertIn("缺少对象", msg)
+                self.assertNotIn(SECRET_TOTP_SHA1.hex(), msg)
+                self.assertNotIn(SECRET_TOTP_SHA256.hex(), msg)
+                self.assertNotIn(old_key.hex(), msg)
+                self.assertNotIn(new_key.hex(), msg)
+
+    def test_newer_manifest_unseal_failure_falls_back_to_older(self):
+        old_key = _oath_key_plain(
+            account_type="TOTP",
+            algorithm=1,
+            digits=6,
+            secret=SECRET_TOTP_SHA1,
+        )
+        new_key = _oath_key_plain(
+            account_type="TOTP",
+            algorithm=2,
+            digits=8,
+            secret=SECRET_TOTP_SHA256,
+        )
+        # current credential record 被篡改：unseal 失败后回退旧 manifest 账户。
+        ms0 = _build_oath_container(
+            slot=0,
+            name="old-account",
+            key_plain=old_key,
+            manifest_slot=0,
+            generation=1,
+        )
+        ms1 = _build_oath_container(
+            slot=0,
+            name="new-account",
+            key_plain=new_key,
+            manifest_slot=1,
+            generation=2,
+            corrupt_credential_record=True,
+        )
+        accounts = oe.extract_oath(
+            _flash(_combine_records(ms0["records"], ms1["records"])),
+            SERIAL_HASH,
+        )
+        self.assertEqual([a.name for a in accounts], ["old-account"])
+        self.assertEqual(accounts[0].secret, SECRET_TOTP_SHA1)
+
+        # current metadata record 被篡改：仅 metadata 回退旧 manifest，
+        # credential 仍使用 current，整体提取成功。
+        ms1_meta_bad = _build_oath_container(
+            slot=0,
+            name="new-account",
+            key_plain=new_key,
+            manifest_slot=1,
+            generation=2,
+            corrupt_metadata_record=True,
+        )
+        accounts = oe.extract_oath(
+            _flash(_combine_records(ms0["records"], ms1_meta_bad["records"])),
+            SERIAL_HASH,
+        )
+        self.assertEqual([a.name for a in accounts], ["new-account"])
+        self.assertEqual(accounts[0].secret, SECRET_TOTP_SHA256)
 
     def test_corrupt_newer_manifest_falls_back_to_older_valid(self):
         key_a = _oath_key_plain(

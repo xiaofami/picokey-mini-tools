@@ -524,14 +524,29 @@ def _read_oath_object(
     valid_manifests: list[tuple[int, ct.Manifest]],
     root: ct.RootCandidate,
 ) -> bytes:
-    found_descriptor = False
+    # valid_manifests 已按 generation 降序排列，第一个即 current。
+    # current manifest 缺少该对象 descriptor 时不得回退旧 generation。
+    current_manifest = valid_manifests[0][1]
+    current_desc = current_manifest.find(object_type, 0)
+    if current_desc is None:
+        raise OathRecordError(
+            f"OATH 当前 manifest 缺少对象 (slot={slot}, "
+            f"object_type={object_type})"
+        )
+
+    # 仅当 current 存在 descriptor 但 record 缺失/unseal 失败时，
+    # 才尝试旧的有效 manifest 中包含同一 object_type descriptor 的候选。
+    attempts: list[tuple[ct.Manifest, ct.ObjectDescriptor]] = [
+        (current_manifest, current_desc)
+    ]
+    for _manifest_slot, manifest in valid_manifests[1:]:
+        desc = manifest.find(object_type, 0)
+        if desc is not None:
+            attempts.append((manifest, desc))
+
     last_record_fid: Optional[int] = None
     last_error: Optional[str] = None
-    for _manifest_slot, manifest in valid_manifests:
-        desc = manifest.find(object_type, 0)
-        if desc is None:
-            continue
-        found_descriptor = True
+    for manifest, desc in attempts:
         record_fid = int(desc.record_id)
         last_record_fid = record_fid
         rec_raw = flash.get_file(record_fid)
@@ -548,22 +563,18 @@ def _read_oath_object(
         except ct.ContainerError as exc:
             last_error = str(exc)
             continue
-    if found_descriptor:
-        fid_part = (
-            f", fid=0x{last_record_fid:04x}"
-            if last_record_fid is not None
-            else ""
-        )
-        message = (
-            f"OATH 容器对象读取/解密失败 (slot={slot}{fid_part}, "
-            f"object_type={object_type})"
-        )
-        if last_error:
-            message += f": {last_error}"
-        raise OathRecordError(message)
-    raise OathRecordError(
-        f"OATH 容器缺少对象 (slot={slot}, object_type={object_type})"
+    fid_part = (
+        f", fid=0x{last_record_fid:04x}"
+        if last_record_fid is not None
+        else ""
     )
+    message = (
+        f"OATH 容器对象读取/解密失败 (slot={slot}{fid_part}, "
+        f"object_type={object_type})"
+    )
+    if last_error:
+        message += f": {last_error}"
+    raise OathRecordError(message)
 
 
 def _extract_container_account(

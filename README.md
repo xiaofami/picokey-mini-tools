@@ -12,6 +12,7 @@
 - **`picokey-flash-backup` / `picokey-flash-restore`**：利用 RP2040 BOOTSEL/PICOBOOT 导出/恢复整片 Flash（升级前备份凭据）
 - **`scripts/install-picotool.sh`**：安装 picotool（预编译或源码编译）
 - **`.github/workflows/build-firmware.yml`**：GitHub Actions 自动跟随上游最新稳定 tag 编译固件并发布到 GitHub Releases
+- **`.github/workflows/tests.yml`**：GitHub Actions 离线单元测试工作流（`push` / `pull_request` / `workflow_dispatch`，Python 3.11/3.12 + `uv` + `cryptography>=41`，不依赖真实备份或设备）
 
 ## 快速开始
 
@@ -147,6 +148,14 @@ TOTP 默认周期为 30 秒，可用 `picokey-oath code --period N` 指定其他
 - 也支持在 Actions 页面手动触发，指定 `fido_tag`、`pico_board`（`pico` / `pico2`）、`pico_sdk_tag`、`vidpid`、`force_button_wait`
 - 推送 `firmware-*` 标签时立即编译并发布到对应 tag 的 Release
 
+### GitHub Actions 离线测试
+
+仓库还包含 `.github/workflows/tests.yml`：
+
+- 在 `push`、`pull_request` 以及 Actions 页面手动触发（`workflow_dispatch`）
+- 使用 `ubuntu-latest` 矩阵运行 Python 3.11 与 3.12，通过 `uv run --no-project` 临时环境安装 `cryptography>=41` 并启用 `uv` 缓存
+- 运行 `python -m unittest discover -s tests -v` 执行全部离线单元测试；测试不设置 `PICOKEY_FLASH_TEST_BIN`，因此真实备份相关用例自动跳过，不依赖真实备份、PIN 或设备
+
 ## 升级前备份：整片 Flash 导出/恢复
 
 RP2040 无硬件读保护，可在 BOOTSEL 模式下用 `picotool` 直接导出整片 Flash，包含 PIN、resident passkey、OATH/OTP 和配置：
@@ -181,7 +190,7 @@ picokey-flash-extract picokey-flash-YYYYmmdd-HHMMSS.bin -o backup-credentials.tx
 picokey-flash-extract picokey-flash-YYYYmmdd-HHMMSS.bin --json
 ```
 
-`--output` 会强制文件权限为 `0600`，不向 stdout 重复输出；`--pin-env VAR` 可从显式指定的环境变量读取 PIN（不自动读取默认变量）。备份与提取输出均为敏感数据，请勿公开分享。
+`--output` 会强制文件权限为 `0600`，不向 stdout 重复输出，并拒绝写入符号链接（不跟随、不覆盖链接目标）；`--pin-env VAR` 可从显式指定的环境变量读取 PIN（不自动读取默认变量）。备份与提取输出均为敏感数据，请勿公开分享。
 
 详见 [docs/BACKUP.md](docs/BACKUP.md) 与 [docs/FLASH-EXTRACT.md](docs/FLASH-EXTRACT.md)。
 

@@ -498,6 +498,33 @@ class ErrorCodeTests(CliTestBase):
         self.assertIn("未发现可导出的凭据", err)
         self.assertNotIn(CORRECT_PIN, out + err)
 
+    def test_corrupt_keydev_after_verify_pin_exit_code_4_no_leak(self):
+        raw_keydev = _build_ef_keydev()
+        tampered = bytearray(raw_keydev)
+        tampered[-1] ^= 0xFF  # 破坏 GCM tag，derive_keydev 抛 InvalidPinError
+        records = []
+        for fid, payload in self.fixture["records"]:
+            if fid == fx.EF_KEY_DEV:
+                payload = bytes(tampered)
+            records.append((fid, payload))
+        path = self._write_image(
+            "corrupt-keydev.bin", make_flash_image(records)
+        )
+        rc, out, err = self._run(
+            ["--json", "--pin-env", PIN_ENV, str(path)],
+            env={PIN_ENV: CORRECT_PIN},
+        )
+        self.assertEqual(rc, 4)
+        self.assertEqual(out, "")
+        combined = out + err
+        self.assertNotIn(CORRECT_PIN, combined)
+        self.assertNotIn(WRONG_PIN, combined)
+        self.assertNotIn(KEYDEV.hex(), combined)
+        self.assertNotIn(raw_keydev.hex(), combined)
+        self.assertNotIn(bytes(tampered).hex(), combined)
+        self.assertNotIn(self.fixture["derived"].scalar.hex(), combined)
+        self.assertNotIn(self.fixture["oath_secret"].hex(), combined)
+
     def test_corrupt_container_exit_code_4_without_ciphertext_leak(self):
         target_fid = self.fixture["credential_fid"]
         raw_record = self.fixture["credential_record_raw"]
@@ -577,6 +604,49 @@ class OutputFileAndStructureTests(CliTestBase):
         self.assertEqual(data["schema"], "picokey-flash-extract/1")
         self.assertEqual(len(data["resident_credentials"]), 1)
         self.assertNotIn(CORRECT_PIN, content)
+
+    def test_output_symlink_rejected_and_target_unchanged(self):
+        target = self.tmpdir / "target.json"
+        target.write_text("original\n", encoding="utf-8")
+        os.chmod(target, 0o644)
+        link = self.tmpdir / "link.json"
+        link.symlink_to(target)
+        rc, out, err = self._run(
+            [
+                "--json",
+                "-o",
+                str(link),
+                "--pin-env",
+                PIN_ENV,
+                str(self.backup_path),
+            ],
+            env={PIN_ENV: CORRECT_PIN},
+        )
+        self.assertEqual(rc, 1)
+        self.assertEqual(out, "")
+        self.assertTrue(err)
+        self.assertEqual(target.read_text(encoding="utf-8"), "original\n")
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.readlink(link), str(target))
+
+    def test_output_dangling_symlink_rejected(self):
+        missing_target = self.tmpdir / "missing-target.json"
+        link = self.tmpdir / "dangling.json"
+        link.symlink_to(missing_target)
+        rc, out, err = self._run(
+            [
+                "--structure-only",
+                "-o",
+                str(link),
+                str(self.backup_path),
+            ]
+        )
+        self.assertEqual(rc, 1)
+        self.assertEqual(out, "")
+        self.assertTrue(err)
+        self.assertFalse(missing_target.exists())
+        self.assertTrue(link.is_symlink())
 
     def test_structure_only_does_not_prompt_pin_or_leak_secrets(self):
         with mock.patch(

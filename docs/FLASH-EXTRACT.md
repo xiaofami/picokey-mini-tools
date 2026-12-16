@@ -35,7 +35,7 @@ picokey-flash-extract backup.bin --device-uid-hex <16位十六进制UID>
 |---|---|
 | `BACKUP.bin` | 必填，RP2040 2 MiB 整片 Flash 备份 `.bin`；只读，不会被修改 |
 | `--json` | 以 JSON 输出；与 `-o` 可同时使用 |
-| `-o, --output FILE` | 将输出写入 `FILE`，权限强制为 `0600`，不向 stdout 重复输出 |
+| `-o, --output FILE` | 将输出写入 `FILE`，权限强制为 `0600`，不向 stdout 重复输出；拒绝写入符号链接（不跟随、不修改链接目标） |
 | `--pin-env VAR` | 从显式指定的环境变量 `VAR` 读取 FIDO PIN；不会自动读取任何默认 PIN 变量；会在 stderr 打印不含 PIN 值的提示 |
 | `--structure-only` | 不提示 PIN，仅输出结构摘要，不输出 secret/私钥 |
 | `--device-uid-hex HEX` | 用给定的 8 字节 UID 覆盖缺失/损坏的 phy marker，并重算 `serial_hash` |
@@ -59,11 +59,13 @@ picokey-flash-extract backup.bin --pin-env MY_FIDO_PIN
 | 退出码 | 含义 |
 |---|---|
 | `0` | 成功 |
-| `1` | 参数错误、IO 错误、顶层格式错误（如 phy marker 无效、缺少 `EF_PIN`/`EF_KEY_DEV`） |
-| `2` | PIN 错误或 PIN 校验失败 |
+| `1` | 参数错误、IO 错误（含 `-o/--output` 目标为符号链接）、顶层格式错误（如 phy marker 无效、缺少 `EF_PIN`/`EF_KEY_DEV`） |
+| `2` | 仅表示 PIN 校验失败（`EF_PIN` verifier 不匹配，即 PIN 错误）；在 `verify_pin` 成功之后不再返回 `2` |
 | `3` | 未发现任何可导出的凭据（没有 resident passkey，也没有 OATH 账户） |
-| `4` | 容器/密文损坏，或解密/完整性校验失败 |
+| `4` | 其余凭据/容器失败：PIN 校验通过后 `EF_KEY_DEV` 的格式/解密/校验失败（含 `EF_KEY_DEV` GCM 解密或完整性校验失败、设备密钥不匹配），以及 resident/OATH 容器密文损坏、容器结构/解密/完整性校验失败；此时 PIN 本身已确认正确，不会误报为 PIN 错误 |
 | `130` | 用户按 Ctrl-C 取消 |
+
+说明：`flash_crypto.derive_keydev` 对“错误 PIN”与“密文损坏”都可能抛出 `InvalidPinError`，但 CLI 只在 `verify_pin` 阶段把它映射为退出码 `2`；`verify_pin` 成功后再出现 `InvalidPinError` 或其它 `FlashCryptoError` 统一映射为 `4`。
 
 错误信息只包含结构信息（槽位、FID、object_type、长度等），不包含 PIN、keydev、私钥、OATH secret 或密文原文。
 
@@ -149,6 +151,7 @@ picokey-flash-extract backup.bin --pin-env MY_FIDO_PIN
 - phy marker：位于 Flash offset `0x100000`（`PICOKEYS` magic、版本、flags、8 字节 UID、CRC-32）；CRC 校验失败时可搜索文件内唯一 `PICOKEYS` 兜底；仍失败时可用 `--device-uid-hex` 覆盖。
 - PIN/keydev：支持 35 字节新格式 `EF_PIN` 与 34 字节旧格式（旧格式校验需要设备 UID）；`EF_KEY_DEV` 支持 `0x01`/`0x02`/`0x03` 包装格式。
 - Resident passkey：PKF1 marker + PKOC manifest（含 HMAC 校验、双槽 generation 选择、按源码顺序回退 legacy 根）/PKOR record（HMAC 或 AES-256-GCM）；原生 CTAP credential envelope（ChaCha20-Poly1305）与导入凭据。
+  - 双槽 generation 选择以有效 manifest 中 generation 最高者为 current：仅当 current manifest **包含**该对象 descriptor 但 record 缺失/unseal 失败时，才回退到旧的有效 manifest 中同样包含该对象 descriptor 的候选；若 current manifest **缺少**该对象，则直接失败（resident 返回缺失对象/提取失败，OATH 抛出缺失对象错误），不会跨 generation 混合拼装对象。
 - OATH：旧式 TLV 记录（secure/明文 key）与 v8.2 PKO1 OATH 容器。
 - 对未知固件布局、未知对象类型、不支持曲线或不支持的 `EF_PIN` 格式，工具会明确报错/跳过并在 `warnings` 中提示，而不是猜测输出。
 
@@ -157,9 +160,9 @@ picokey-flash-extract backup.bin --pin-env MY_FIDO_PIN
 1. **设备身份 → kbase**：从 phy marker 读取 8 字节 UID，计算 `serial_hash = SHA256(uid)`。RP2040 没有 OTP 密钥，因此：
    `kbase = HKDF-SHA256(salt=b"NO-OTP", ikm=serial_hash, info=b"DEVICE/ROOT", len=32)`。
 2. **PIN → session_pin → keydev**：
-   `pin16 = SHA256(PIN)[:16]`，`kver = HMAC-SHA256(kbase, pin16)`；`EF_PIN` 中的 verifier 通过常量时间比较校验 PIN（错误返回退出码 2）。
+   `pin16 = SHA256(PIN)[:16]`，`kver = HMAC-SHA256(kbase, pin16)`；`EF_PIN` 中的 verifier 通过常量时间比较校验 PIN（verifier 不匹配即 PIN 校验失败，返回退出码 2）。
    会话密钥 `session_pin = HKDF-SHA256(salt=serial_hash, ikm=kver, info=b"PIN/TOKEN", len=32)`。
-   `EF_KEY_DEV` 先按格式用 `session_pin` 做 AES-GCM 加/解包，再用 `kbase` 做 AES-256-CBC（无 padding，iv=`serial_hash`）得到 32 字节设备密钥 `keydev`。
+   `EF_KEY_DEV` 先按格式用 `session_pin` 做 AES-GCM 加/解包，再用 `kbase` 做 AES-256-CBC（无 padding，iv=`serial_hash`）得到 32 字节设备密钥 `keydev`。PIN 已通过校验后，`EF_KEY_DEV` 的解包/解密/校验失败（密文损坏、设备密钥不匹配等）返回退出码 `4`，而不是 `2`。
 3. **PKO 容器 → 凭据**：resident/OATH 容器的根密钥由 `keydev`（及公开根）派生；PKOC manifest 用 HMAC 校验，PKOR record 按 protection 类型做 HMAC 或 AES-256-GCM 校验/解密。resident 的 `CREDENTIAL` 对象再用由 `keydev` 派生的 ChaCha20-Poly1305 密钥解开 CBOR 元数据；原生凭据私钥按 `keydev` + `key_seed` 确定性派生，导入凭据直接读取容器中的原始私钥。
 4. **OATH 与 FIDO PIN 解耦**：`oath_key = HKDF-SHA256(salt=serial_hash, ikm=kbase, info=b"OATH/KEYS", len=32)`。OATH/TOTP/HOTP 记录只需要 `serial_hash` 与 `kbase`，不需要 FIDO PIN；secure key 用 OATH 专用密钥解密后再解析类型/算法/位数/secret。
 
@@ -168,7 +171,7 @@ picokey-flash-extract backup.bin --pin-env MY_FIDO_PIN
 ## 安全注意事项
 
 - 备份 `.bin`/`.uf2` 与提取输出都包含敏感凭据：**不要提交到公开仓库**；`.gitignore` 已忽略 `*.bin`、`*.uf2`、`*.sha256`（备份校验文件），仍请在提交前用 `git status` 确认。
-- 使用 `-o/--output` 时文件权限强制为 `0600`；屏幕输出请避免被截屏/录屏/日志记录。提取完成后请将输出保存在可信离线介质，或在使用后安全删除。
+- 使用 `-o/--output` 时文件权限强制为 `0600`，并拒绝写入符号链接（通过 `lstat` 检查与 `O_NOFOLLOW` 打开，不跟随、不创建、不截断、不修改链接目标，返回非零退出码）；屏幕输出请避免被截屏/录屏/日志记录。提取完成后请将输出保存在可信离线介质，或在使用后安全删除。
 - 工具只读备份文件，不会写回 Flash、不会恢复/修改设备、不会重置 PIN，也不会尝试暴力破解 PIN。
 - 解析完全离线：不需要拆机、不需要连接设备，也不访问网络。
 - phy marker 中的设备 UID 与 `--device-uid-hex` 不属于 PIN，但能用于关联设备；请勿在公开 issue/日志中附带完整 UID 或提取输出。错误信息不会打印 PIN、secret、私钥或密文。

@@ -19,6 +19,7 @@ import getpass
 import hashlib
 import json
 import os
+import stat
 import sys
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any, Optional, Sequence
@@ -484,7 +485,10 @@ def _extract_credentials(
         try:
             keydev = fc.derive_keydev(ef_keydev, session_pin, serial_hash)
         except fc.InvalidPinError:
-            raise CliError("设备密钥解密失败：PIN 错误或数据损坏", EXIT_BAD_PIN) from None
+            # verify_pin 已通过，此处失败只能是密文损坏/校验失败。
+            raise CliError(
+                "设备密钥解密校验失败：密文损坏或数据不匹配", EXIT_CORRUPT
+            ) from None
         except fc.FlashCryptoError as exc:
             raise CliError(f"设备密钥解密/格式错误: {exc}", EXIT_CORRUPT) from None
     finally:
@@ -495,7 +499,9 @@ def _extract_credentials(
             flash, serial_hash, keydev
         )
     except fc.InvalidPinError:
-        raise CliError("凭据解密失败：PIN 错误", EXIT_BAD_PIN) from None
+        raise CliError(
+            "凭据解密校验失败：密文损坏或设备密钥不匹配", EXIT_CORRUPT
+        ) from None
     except ct.ContainerError as exc:
         raise CliError(f"容器解析/解密失败: {exc}", EXIT_CORRUPT) from None
     except fc.FlashCryptoError as exc:
@@ -640,11 +646,22 @@ def _write_output(text: str, output_path: Optional[str]) -> None:
         sys.stdout.write(text)
         return
     try:
-        fd = os.open(
-            output_path,
-            os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
-            0o600,
-        )
+        st = os.lstat(output_path)
+    except FileNotFoundError:
+        st = None
+    except OSError as exc:
+        reason = exc.strerror or type(exc).__name__
+        raise CliError(f"无法写入输出文件: {reason}", EXIT_ERROR) from None
+    if st is not None and stat.S_ISLNK(st.st_mode):
+        raise CliError("拒绝写入符号链接输出路径", EXIT_ERROR)
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_TRUNC
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    try:
+        fd = os.open(output_path, flags, 0o600)
     except OSError as exc:
         reason = exc.strerror or type(exc).__name__
         raise CliError(f"无法写入输出文件: {reason}", EXIT_ERROR) from None
