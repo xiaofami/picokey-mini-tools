@@ -7,16 +7,19 @@ usage() {
     cat <<'EOF'
 用法: picokey-flash-backup [--reboot] [output.uf2]
 
-  --reboot     如果设备不在 BOOTSEL 模式，尝试通过 picokey-phy bootsel 重启（需按设备按键）
+  --reboot     如果设备不在 BOOTSEL 模式，尝试通过 picokey-phy bootsel 重启（需先按住 BOOTSEL 再回车）
+  --stay-bootsel  备份完成后保持在 BOOTSEL 模式（默认会自动重启回正常固件）
   output.uf2   输出文件名（默认: picokey-flash-YYYYmmdd-HHMMSS.uf2）
 EOF
 }
 
 REBOOT=0
+STAY_BOOTSEL=0
 OUT=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --reboot) REBOOT=1; shift ;;
+        --stay-bootsel) STAY_BOOTSEL=1; shift ;;
         -h|--help) usage; exit 0 ;;
         -*) echo "未知参数: $1" >&2; usage >&2; exit 1 ;;
         *) OUT="$1"; shift ;;
@@ -95,3 +98,7 @@ cat "${OUT%.uf2}.sha256"
 echo
 echo "注意: 备份包含设备 PIN/passkey/OATH/OTP 等敏感数据，请妥善保管，不要上传公开仓库。"
 echo "恢复方法: picokey-flash-restore $OUT"
+if [ "$STAY_BOOTSEL" -ne 1 ]; then
+    echo "正在重启设备回到正常模式..."
+    picotool reboot >/dev/null 2>&1 || true
+fi
