@@ -28,6 +28,17 @@ install -m 0755 "$ROOT/scripts/picokey-oath" "$HOME/.local/bin/picokey-oath"
 install -m 0755 "$ROOT/scripts/picokey-flash-backup" "$HOME/.local/bin/picokey-flash-backup"
 install -m 0755 "$ROOT/scripts/picokey-flash-restore" "$HOME/.local/bin/picokey-flash-restore"
 
+echo "== 构建并安装 picokey-pin-audit（离线 PIN 审计演示工具）=="
+if command -v "${CC:-cc}" >/dev/null 2>&1; then
+    if "$ROOT/scripts/build-pin-audit.sh" "$ROOT/out/picokey-pin-audit"; then
+        install -m 0755 "$ROOT/out/picokey-pin-audit" "$HOME/.local/bin/picokey-pin-audit"
+    else
+        echo "警告: picokey-pin-audit 构建失败，跳过安装；可稍后运行 ./scripts/build-pin-audit.sh" >&2
+    fi
+else
+    echo "警告: 未找到 C 编译器 (${CC:-cc})，跳过 picokey-pin-audit 构建与安装。" >&2
+fi
+
 if [ "${PICOKEY_SKIP_PICOTOOL:-0}" != "1" ]; then
     if ! command -v picotool >/dev/null 2>&1 || ! picotool version >/dev/null 2>&1; then
         echo "== 安装 picotool =="
@@ -57,4 +68,10 @@ cat <<'EOF'
 跨 RP2040 设备迁移凭据（随 uv tool 自动安装，无需额外复制脚本）：
 
   picokey-credential-import --help
+
+离线审计 PIN 强度（仅限自有备份的本地离线安全审计/警示，不连接设备、不写入备份、不访问网络）：
+
+  picokey-pin-audit --help
+  picokey-pin-audit picokey-flash-YYYYmmdd-HHMMSS.bin
+  # 输出的 PIN 属敏感信息，请勿留存日志或公开分享
 EOF

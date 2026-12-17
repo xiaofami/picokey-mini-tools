@@ -7,6 +7,7 @@
 - **`picokey-oath`**：YKOATH / TOTP / HOTP 管理工具（添加、列出、生成验证码、删除、重命名、重置、access code）
 - **`picokey-flash-extract`**：离线只读解析 RP2040 整片 Flash 备份 `.bin`，验证 PIN 后导出 Pico FIDO 8.2 的 resident passkey 与 OATH/TOTP/HOTP（支持 `--json`、`--output`、`--structure-only`）
 - **`picokey-credential-import`**：跨 RP2040 设备迁移凭据：离线把旧设备备份/导出 JSON 中的 resident passkey 与 OATH/TOTP/HOTP 写入新设备自己的整片备份副本，生成 `patched.bin`/`patched.uf2` 后再恢复到同一块新设备
+- **`picokey-pin-audit`**：离线只读 PIN 审计/演示工具：在自己的 RP2040 整片备份 `.bin` 上本地演示/审计 7 位纯数字 PIN 强度（**仅限自有/已授权备份**，不连接设备、不写回、不访问网络；输出的 PIN 属敏感信息，详见 [docs/PIN-AUDIT.md](docs/PIN-AUDIT.md)）
 - **`scripts/setup-ccid.sh`**：把 `2e8a:10fe` 加入系统 `libccid`，让 PC/SC 识别 Pico Key 的 CCID 接口
 - **`scripts/build-firmware.sh`**：从源码编译 Pico FIDO（默认 v8.2 / RP2040 `pico`）
 - **`scripts/flash-firmware.sh`**：运行后按提示手动进入 BOOTSEL，自动检测到 `RPI-RP2` 后写入 UF2 固件
@@ -156,6 +157,7 @@ TOTP 默认周期为 30 秒，可用 `picokey-oath code --period N` 指定其他
 - 在 `push`、`pull_request` 以及 Actions 页面手动触发（`workflow_dispatch`）
 - 使用 `ubuntu-latest` 矩阵运行 Python 3.11 与 3.12，通过 `uv run --no-project` 临时环境安装 `cryptography>=41` 并启用 `uv` 缓存
 - 运行 `python -m unittest discover -s tests -v` 执行全部离线单元测试；测试不设置 `PICOKEY_FLASH_TEST_BIN`，因此真实备份相关用例自动跳过，不依赖真实备份、PIN 或设备
+- 若本机存在 C 编译器（`cc`/`gcc`），测试会临时编译 `tools/picokey-pin-audit.c` 并运行纯合成 fixture 用例；找不到编译器或编译失败时相关用例自动跳过（skip）。7 位合成基准仅在设置 `PICOKEY_PIN_AUDIT_BENCH=1` 时执行，默认跳过
 
 ## 升级前备份：整片 Flash 导出/恢复
 
@@ -194,6 +196,8 @@ picokey-flash-extract picokey-flash-YYYYmmdd-HHMMSS.bin --json
 
 `--output` 会强制文件权限为 `0600`，不向 stdout 重复输出，并拒绝写入符号链接（不跟随、不覆盖链接目标）；`--pin-env VAR` 可从显式指定的环境变量读取 PIN（不自动读取默认变量）。备份与提取输出均为敏感数据，请勿公开分享。
 
+> ⚠️ **离线备份 PIN 强度警示**：RP2040 没有 OTP/硬件密钥保护，PIN 仅用 SHA-256/HMAC/HKDF 校验（非慢 KDF），7 位纯数字 PIN 仅约 `23.25 bit` 熵；拿到 `.bin`/`.uf2` 或导出 JSON 即可离线无速率限制爆破，且旧备份不会因设备改 PIN 自动失效。同仓库 `picokey-pin-audit` 仅用于**自有/已授权备份**的本地离线审计与警示，详见 [docs/PIN-AUDIT.md](docs/PIN-AUDIT.md)。
+
 ### 跨设备迁移凭据（旧设备损坏后）
 
 整片恢复只对**同一块板子**有效；如果需要把旧 RP2040 上的 resident passkey 与 OATH/TOTP/HOTP 迁移到另一块刷了相同 Pico FIDO 8.2.0 固件的新设备，请先给新设备设置 PIN 并做整片备份，再用 `picokey-credential-import` 修改**新设备自己的备份副本**，最后用 `picokey-flash-restore` 恢复回同一块新设备：
@@ -216,10 +220,12 @@ picokey-flash-restore patched.uf2
 - 整片 Flash 备份/恢复：[docs/BACKUP.md](docs/BACKUP.md)
 - 离线解析 Flash 备份并提取凭据：[docs/FLASH-EXTRACT.md](docs/FLASH-EXTRACT.md)
 - 跨设备迁移凭据（passkey / OATH）：[docs/CREDENTIAL-IMPORT.md](docs/CREDENTIAL-IMPORT.md)
+- 离线 PIN 审计与备份 PIN 强度警示：[docs/PIN-AUDIT.md](docs/PIN-AUDIT.md)
 
 ## 安全说明
 
 - RP2040 缺少 RP2350 / ESP32-S3 的安全启动与 OTP 密钥保护，不适合防物理拆解的高安全场景。
+- **离线备份的 PIN 保护不足**：RP2040 的 PIN 校验不是慢 KDF，7 位纯数字 PIN 约 `23.25 bit` 熵；整片备份 `.bin`/`.uf2` 或导出 JSON 一旦泄露，即可离线无速率限制地验证/爆破 PIN（且旧备份不会因设备改 PIN 自动失效）。请使用足够长且随机的非纯数字 PIN，并加密保管备份；`picokey-pin-audit` 仅限自有/已授权备份的本地离线审计与演示，详见 [docs/PIN-AUDIT.md](docs/PIN-AUDIT.md)。
 - 刷机/清空会删除设备上的 passkey、PIN 和 OTP/OATH 数据，请先确认可重新注册或已备份。
 - 本项目与 Pol Henarejos 的 Pico FIDO 上游项目无隶属关系；固件本身遵循其原始许可证（AGPL-3.0）。
 
