@@ -6,6 +6,7 @@
 - **`picokey-phy`**：通过 CCID rescue applet 读写设备 `EF_PHY`，配置 LED 引脚/驱动、WS2812、按键确认超时
 - **`picokey-oath`**：YKOATH / TOTP / HOTP 管理工具（添加、列出、生成验证码、删除、重命名、重置、access code）
 - **`picokey-flash-extract`**：离线只读解析 RP2040 整片 Flash 备份 `.bin`，验证 PIN 后导出 Pico FIDO 8.2 的 resident passkey 与 OATH/TOTP/HOTP（支持 `--json`、`--output`、`--structure-only`）
+- **`picokey-credential-import`**：跨 RP2040 设备迁移凭据：离线把旧设备备份/导出 JSON 中的 resident passkey 与 OATH/TOTP/HOTP 写入新设备自己的整片备份副本，生成 `patched.bin`/`patched.uf2` 后再恢复到同一块新设备
 - **`scripts/setup-ccid.sh`**：把 `2e8a:10fe` 加入系统 `libccid`，让 PC/SC 识别 Pico Key 的 CCID 接口
 - **`scripts/build-firmware.sh`**：从源码编译 Pico FIDO（默认 v8.2 / RP2040 `pico`）
 - **`scripts/flash-firmware.sh`**：将 UF2 写入处于 BOOTSEL 模式的 RP2040 设备
@@ -22,7 +23,7 @@
 git clone https://github.com/xiaofami/picokey-mini-tools.git
 cd picokey-mini-tools
 
-# 安装 picokey（uv tool，同时自动安装 picokey-flash-extract）与 picokey-phy 等脚本
+# 安装 picokey（uv tool，同时自动安装 picokey-flash-extract、picokey-credential-import）与 picokey-phy 等脚本
 ./scripts/install.sh
 
 # 让 PC/SC 识别 Pico Key 的 CCID / rescue 接口
@@ -192,7 +193,20 @@ picokey-flash-extract picokey-flash-YYYYmmdd-HHMMSS.bin --json
 
 `--output` 会强制文件权限为 `0600`，不向 stdout 重复输出，并拒绝写入符号链接（不跟随、不覆盖链接目标）；`--pin-env VAR` 可从显式指定的环境变量读取 PIN（不自动读取默认变量）。备份与提取输出均为敏感数据，请勿公开分享。
 
-详见 [docs/BACKUP.md](docs/BACKUP.md) 与 [docs/FLASH-EXTRACT.md](docs/FLASH-EXTRACT.md)。
+### 跨设备迁移凭据（旧设备损坏后）
+
+整片恢复只对**同一块板子**有效；如果需要把旧 RP2040 上的 resident passkey 与 OATH/TOTP/HOTP 迁移到另一块刷了相同 Pico FIDO 8.2.0 固件的新设备，请先给新设备设置 PIN 并做整片备份，再用 `picokey-credential-import` 修改**新设备自己的备份副本**，最后用 `picokey-flash-restore` 恢复回同一块新设备：
+
+```bash
+# 源为旧备份或先前导出的 JSON；目标为新设备自己的整片备份
+picokey-credential-import --from-backup old.bin --target-backup target.bin \
+  -o patched.bin --uf2 patched.uf2
+picokey-flash-restore patched.uf2
+```
+
+不要直接把旧设备的 `.uf2` 刷到新板。完整前置条件、限制与恢复步骤见 [docs/CREDENTIAL-IMPORT.md](docs/CREDENTIAL-IMPORT.md)。
+
+详见 [docs/BACKUP.md](docs/BACKUP.md)、[docs/FLASH-EXTRACT.md](docs/FLASH-EXTRACT.md) 与 [docs/CREDENTIAL-IMPORT.md](docs/CREDENTIAL-IMPORT.md)。
 
 ## 硬件参考
 
@@ -200,6 +214,7 @@ picokey-flash-extract picokey-flash-YYYYmmdd-HHMMSS.bin --json
 - LED 与 EF_PHY 配置说明：[docs/LED.md](docs/LED.md)
 - 整片 Flash 备份/恢复：[docs/BACKUP.md](docs/BACKUP.md)
 - 离线解析 Flash 备份并提取凭据：[docs/FLASH-EXTRACT.md](docs/FLASH-EXTRACT.md)
+- 跨设备迁移凭据（passkey / OATH）：[docs/CREDENTIAL-IMPORT.md](docs/CREDENTIAL-IMPORT.md)
 
 ## 安全说明
 

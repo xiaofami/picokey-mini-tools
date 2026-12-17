@@ -52,6 +52,7 @@ picokey-flash-restore picokey-flash-YYYYmmdd-HHMMSS.uf2
 
 > 注意：整片恢复会把固件也恢复到备份时的版本。如果升级后只是想退回旧状态，这个方式最稳妥。
 > 恢复只能在**同一块板子**上保证有效（Pico FIDO 的密钥派生与设备/存储绑定）；不要期望把备份恢复到另一块 RP2040 上就能直接使用。
+> 如果需要**跨板迁移凭据**（旧设备损坏后在新 RP2040 上恢复 resident passkey 与 OATH/TOTP/HOTP），请使用 `picokey-credential-import` 修改**新设备自己的备份**（生成 `patched.uf2`）后再恢复到同一块新设备，不要直接刷旧设备的 `.uf2`。详细步骤与限制见 [CREDENTIAL-IMPORT.md](CREDENTIAL-IMPORT.md)。
 
 ## 升级前建议流程
 
@@ -73,3 +74,5 @@ picokey-flash-extract picokey-flash-YYYYmmdd-HHMMSS.bin -o backup-credentials.tx
 ```
 
 在 Pico FIDO 8.2 中，`EF_KEY_DEV` 由设备 UID 与 PIN 加密保护，keydev 再用于解密 resident passkey 容器；OATH/OTP 密钥则绑定设备序列号（与 FIDO PIN 无关）。没有 PIN 时只能用 `--structure-only` 看结构；输入 PIN（默认隐藏输入，或显式 `--pin-env VAR`）后可导出凭据。输出包含私钥/TOTP secret，请使用 `600` 权限文件并妥善离线保存。详细用法、退出码与 JSON schema 见 [FLASH-EXTRACT.md](FLASH-EXTRACT.md)。
+
+导出的 JSON 可通过 `picokey-credential-import --from-json` 用于跨设备迁移；而恢复整片 Flash 需要旧 `.bin` 与 PIN/keydev，JSON 不能用于整片恢复。

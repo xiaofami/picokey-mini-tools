@@ -15,6 +15,7 @@ dependencies = ["fido2==2.3.0", "cryptography>=41"]
 [project.scripts]
 picokey = "picokey_tools.cli:main"
 picokey-flash-extract = "picokey_tools.flash_extract:main"
+picokey-credential-import = "picokey_tools.credential_import:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/picokey_tools"]

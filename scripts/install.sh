@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 安装 picokey 命令行工具（uv tool，含 picokey-flash-extract）和 picokey-phy 等脚本。
+# 安装 picokey 命令行工具（uv tool，含 picokey-flash-extract / picokey-credential-import）和 picokey-phy 等脚本。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,8 +16,8 @@ if ! command -v uv >/dev/null 2>&1; then
     exit 1
 fi
 
-echo "== 安装 picokey / picokey-flash-extract 命令到 uv tool =="
-# picokey-flash-extract 是 pyproject.toml 中的 console script，随 uv tool install 自动安装，无需复制脚本到 ~/.local/bin。
+echo "== 安装 picokey / picokey-flash-extract / picokey-credential-import 命令到 uv tool =="
+# picokey-flash-extract / picokey-credential-import 是 pyproject.toml 中的 console script，随 uv tool install 自动安装，无需复制脚本到 ~/.local/bin。
 UV_DEFAULT_INDEX="${UV_DEFAULT_INDEX:-https://pypi.tuna.tsinghua.edu.cn/simple}" \
     uv tool install --python 3.12 --force "$ROOT"
 
@@ -51,4 +51,8 @@ cat <<'EOF'
 
   picokey-flash-extract --help
   picokey-flash-extract picokey-flash-YYYYmmdd-HHMMSS.bin --structure-only
+
+跨 RP2040 设备迁移凭据（随 uv tool 自动安装，无需额外复制脚本）：
+
+  picokey-credential-import --help
 EOF

@@ -7,6 +7,9 @@
 
 工具不会修改输入备份文件，也不会连接设备或访问网络。
 
+> 导出的 JSON（schema `picokey-flash-extract/1`）可以直接作为 `picokey-credential-import --from-json creds.json` 的源，用于把旧设备的 resident passkey 与 OATH 账户迁移到另一块新 RP2040（详见 [CREDENTIAL-IMPORT.md](CREDENTIAL-IMPORT.md)）。
+> 注意：JSON **仅用于提取凭据**，不包含可用于整片恢复的 PIN 或 keydev，不能拿它整片恢复设备。整片恢复仍需原始 `.bin`/`.uf2` 备份。
+
 ## 用法
 
 `scripts/install.sh` 或 `uv tool install` 安装 `picokey` 时会自动安装 `picokey-flash-extract` 命令：
