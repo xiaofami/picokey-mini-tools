@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 安装 picokey 命令行工具（uv tool，含 picokey-flash-extract / picokey-credential-import）和 picokey-phy 等脚本。
+# 安装 picokey 命令行工具（uv tool，含 picokey-tui / picokey-flash-extract / picokey-credential-import）和 picokey-phy 等脚本。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,8 +16,8 @@ if ! command -v uv >/dev/null 2>&1; then
     exit 1
 fi
 
-echo "== 安装 picokey / picokey-flash-extract / picokey-credential-import 命令到 uv tool =="
-# picokey-flash-extract / picokey-credential-import 是 pyproject.toml 中的 console script，随 uv tool install 自动安装，无需复制脚本到 ~/.local/bin。
+echo "== 安装 picokey / picokey-tui / picokey-flash-extract / picokey-credential-import 命令到 uv tool =="
+# picokey-tui / picokey-flash-extract / picokey-credential-import 是 pyproject.toml 中的 console script，随 uv tool install 自动安装，无需复制脚本到 ~/.local/bin。
 UV_DEFAULT_INDEX="${UV_DEFAULT_INDEX:-https://pypi.tuna.tsinghua.edu.cn/simple}" \
     uv tool install --python 3.12 --force "$ROOT"
 
@@ -27,6 +27,8 @@ install -m 0755 "$ROOT/scripts/picokey-phy" "$HOME/.local/bin/picokey-phy"
 install -m 0755 "$ROOT/scripts/picokey-oath" "$HOME/.local/bin/picokey-oath"
 install -m 0755 "$ROOT/scripts/picokey-flash-backup" "$HOME/.local/bin/picokey-flash-backup"
 install -m 0755 "$ROOT/scripts/picokey-flash-restore" "$HOME/.local/bin/picokey-flash-restore"
+# 安装 flash-firmware.sh 到 ~/.local/bin，使 picokey-tui 从任意目录都能定位刷固件向导脚本。
+install -m 0755 "$ROOT/scripts/flash-firmware.sh" "$HOME/.local/bin/flash-firmware.sh"
 
 echo "== 构建并安装 picokey-pin-audit（离线 PIN 审计演示工具）=="
 if command -v "${CC:-cc}" >/dev/null 2>&1; then
@@ -52,6 +54,8 @@ cat <<'EOF'
 请确认 ~/.local/bin 在 PATH 中，然后执行：
 
   sudo ./scripts/setup-ccid.sh
+  picokey-tui
+  picokey-tui --help
   picokey info
   picokey-phy read
   picokey-phy preset zero
@@ -74,4 +78,10 @@ cat <<'EOF'
   picokey-pin-audit --help
   picokey-pin-audit picokey-flash-YYYYmmdd-HHMMSS.bin
   # 输出的 PIN 属敏感信息，请勿留存日志或公开分享
+
+提示：picokey-tui 需要更新后的 picokey-oath（支持 --access-code-stdin/--secret-stdin/--uri-stdin/--new-code-stdin）。
+升级后请重新运行本脚本更新脚本文件，并可用以下命令确认：
+
+  picokey-oath --help
+  command -v flash-firmware.sh
 EOF

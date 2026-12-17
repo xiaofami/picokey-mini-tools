@@ -3,6 +3,7 @@
 面向 **Pico FIDO 8.x / Waveshare RP2040-Zero 等 RP2040 板** 的小工具集：
 
 - **`picokey`**：基于最新 `python-fido2 2.3.0` 的 passkey/CTAP2.3 命令行管理工具（PIN、resident passkey、Authenticator Config 等）
+- **`picokey-tui`**：中文终端 `curses` 全功能管理界面，覆盖设备概览、PIN/配置/重置、Passkey、OATH/TOTP/HOTP、EF_PHY/LED、备份/恢复/刷固件与离线工具/安全审计（仅当前 Linux 桌面终端；详见 [docs/TUI.md](docs/TUI.md)）
 - **`picokey-phy`**：通过 CCID rescue applet 读写设备 `EF_PHY`，配置 LED 引脚/驱动、WS2812、按键确认超时
 - **`picokey-oath`**：YKOATH / TOTP / HOTP 管理工具（添加、列出、生成验证码、删除、重命名、重置、access code）
 - **`picokey-flash-extract`**：离线只读解析 RP2040 整片 Flash 备份 `.bin`，验证 PIN 后导出 Pico FIDO 8.2 的 resident passkey 与 OATH/TOTP/HOTP（支持 `--json`、`--output`、`--structure-only`）
@@ -24,11 +25,16 @@
 git clone https://github.com/xiaofami/picokey-mini-tools.git
 cd picokey-mini-tools
 
-# 安装 picokey（uv tool，同时自动安装 picokey-flash-extract、picokey-credential-import）与 picokey-phy 等脚本
+# 安装 picokey（uv tool，同时自动安装 picokey-tui、picokey-flash-extract、picokey-credential-import）
+# 与 picokey-phy / picokey-oath / 备份 / flash-firmware.sh 等脚本
 ./scripts/install.sh
 
 # 让 PC/SC 识别 Pico Key 的 CCID / rescue 接口
 sudo ./scripts/setup-ccid.sh
+
+# 启动中文终端管理界面（需要交互式 TTY）
+picokey-tui
+picokey-tui --help
 
 # 查看设备与 passkey 能力
 picokey info
@@ -221,12 +227,14 @@ picokey-flash-restore patched.uf2
 - 离线解析 Flash 备份并提取凭据：[docs/FLASH-EXTRACT.md](docs/FLASH-EXTRACT.md)
 - 跨设备迁移凭据（passkey / OATH）：[docs/CREDENTIAL-IMPORT.md](docs/CREDENTIAL-IMPORT.md)
 - 离线 PIN 审计与备份 PIN 强度警示：[docs/PIN-AUDIT.md](docs/PIN-AUDIT.md)
+- 终端管理界面（TUI，菜单/快捷键/安全说明/依赖排查）：[docs/TUI.md](docs/TUI.md)
 
 ## 安全说明
 
 - RP2040 缺少 RP2350 / ESP32-S3 的安全启动与 OTP 密钥保护，不适合防物理拆解的高安全场景。
 - **离线备份的 PIN 保护不足**：RP2040 的 PIN 校验不是慢 KDF，7 位纯数字 PIN 约 `23.25 bit` 熵；整片备份 `.bin`/`.uf2` 或导出 JSON 一旦泄露，即可离线无速率限制地验证/爆破 PIN（且旧备份不会因设备改 PIN 自动失效）。请使用足够长且随机的非纯数字 PIN，并加密保管备份；`picokey-pin-audit` 仅限自有/已授权备份的本地离线审计与演示，详见 [docs/PIN-AUDIT.md](docs/PIN-AUDIT.md)。
 - 刷机/清空会删除设备上的 passkey、PIN 和 OTP/OATH 数据，请先确认可重新注册或已备份。
+- **`picokey-tui` 敏感输入与日志**：PIN、OATH access code/secret/URI/新 code 只在界面内隐藏输入或通过 stdin 管道传给子进程，离线提取/迁移/审计等会挂起 TUI 并由子脚本在终端中通过 `getpass` 隐藏输入 PIN/access code，不放入 argv/环境变量；交互式命令挂起 curses 把终端交给子脚本并在结束后恢复；日志仅保存在内存（最多 200 条），不写日志文件、不落盘，不记录 PIN、access code、secret、keydev、验证码或 PIN 审计输出。离线提取/迁移/审计仅限自有或已获授权的备份，详见 [docs/TUI.md](docs/TUI.md)。
 - 本项目与 Pol Henarejos 的 Pico FIDO 上游项目无隶属关系；固件本身遵循其原始许可证（AGPL-3.0）。
 
 ## 参考

@@ -72,6 +72,16 @@ def die(msg: str, code: int = 1) -> "None":
     raise SystemExit(code)
 
 
+def read_stdin_line() -> str:
+    """读取 stdin 的一行（去掉行尾换行）；空行返回空字符串。"""
+    line = sys.stdin.readline()
+    if line.endswith("\n"):
+        line = line[:-1]
+    if line.endswith("\r"):
+        line = line[:-1]
+    return line
+
+
 def tlv(tag: int, value: bytes) -> bytes:
     n = len(value)
     if n < 128:
@@ -196,6 +206,11 @@ def select_oath(conn):
 
 
 def get_access_code(args) -> str:
+    if getattr(args, "access_code_stdin", False):
+        code = getattr(args, "_access_code_stdin_value", "")
+        if not code:
+            die("access code 不能为空。")
+        return code
     if getattr(args, "access_code", None):
         return args.access_code
     env = os.environ.get("PICOKEY_OATH_CODE")
@@ -242,26 +257,32 @@ def list_creds_raw(conn) -> list[tuple[int, str]]:
     return creds
 
 
-def decode_secret(secret: str, is_hex: bool = False) -> bytes:
+def decode_secret(secret: str, is_hex: bool = False, hide_values: bool = False) -> bytes:
     if is_hex:
         try:
             return bytes.fromhex(secret.strip())
         except ValueError as exc:
+            if hide_values:
+                die("无效的十六进制 secret")
             die(f"无效的十六进制 secret: {exc}")
     s = secret.strip().replace(" ", "").upper()
     s += "=" * ((8 - len(s) % 8) % 8)
     try:
         return base64.b32decode(s, casefold=True)
     except Exception as exc:  # noqa: BLE001
+        if hide_values:
+            die("无效的 Base32 secret")
         die(f"无效的 Base32 secret: {exc}")
 
 
-def parse_otpauth_uri(uri: str) -> dict:
+def parse_otpauth_uri(uri: str, hide_values: bool = False) -> dict:
     u = urllib.parse.urlparse(uri)
     if u.scheme.lower() != "otpauth":
         die("URI 必须是 otpauth:// 开头")
     typ = u.netloc.lower()
     if typ not in ("totp", "hotp"):
+        if hide_values:
+            die("不支持的 otpauth 类型")
         die(f"不支持的 otpauth 类型: {typ}")
     q = urllib.parse.parse_qs(u.query)
     secret = (q.get("secret") or [None])[0]
@@ -273,6 +294,8 @@ def parse_otpauth_uri(uri: str) -> dict:
         label = f"{issuer}:{label}"
     algo = (q.get("algorithm") or ["SHA1"])[0].upper().replace("-", "")
     if algo not in ALGOS:
+        if hide_values:
+            die("不支持的算法")
         die(f"不支持的算法: {algo}")
     try:
         digits = int((q.get("digits") or ["6"])[0])
@@ -283,7 +306,10 @@ def parse_otpauth_uri(uri: str) -> dict:
     if digits not in (6, 8):
         die("digits 只支持 6 或 8")
     if period != 30:
-        print(f"提示: YKOATH 不存储 period，设备默认按 30 秒计；URI 中的 period={period:g} 请在 code 时用 --period 指定。", file=sys.stderr)
+        if hide_values:
+            print("提示: YKOATH 不存储 period，设备默认按 30 秒计；请在 code 时用 --period 指定。", file=sys.stderr)
+        else:
+            print(f"提示: YKOATH 不存储 period，设备默认按 30 秒计；URI 中的 period={period:g} 请在 code 时用 --period 指定。", file=sys.stderr)
     return {
         "name": label,
         "secret": secret,
@@ -324,8 +350,9 @@ def cmd_list(conn, args) -> None:
 
 
 def cmd_add(conn, args) -> None:
-    if args.uri:
-        parsed = parse_otpauth_uri(args.uri)
+    if args.uri or args.uri_stdin:
+        uri_value = read_stdin_line() if args.uri_stdin else args.uri
+        parsed = parse_otpauth_uri(uri_value, hide_values=bool(args.uri_stdin))
         if args.issuer and ":" not in parsed["name"]:
             parsed["name"] = f"{args.issuer}:{parsed['name']}"
         name = parsed["name"]
@@ -339,6 +366,18 @@ def cmd_add(conn, args) -> None:
             digits = args.digits
         if args.algo:
             algo = args.algo
+    elif args.secret_stdin:
+        if not args.name:
+            die("用法: picokey-oath add NAME --secret-stdin，或者使用 --uri-stdin")
+        name = args.name
+        if args.issuer and ":" not in name:
+            name = f"{args.issuer}:{name}"
+        secret_str = read_stdin_line()
+        typ = args.type
+        algo = args.algo or "SHA1"
+        digits = args.digits if args.digits is not None else 6
+        counter = args.counter if args.counter is not None else 0
+        is_hex = args.hex
     else:
         if not args.name or not args.secret:
             die("用法: picokey-oath add NAME SECRET，或者使用 --uri otpauth://...")
@@ -358,7 +397,8 @@ def cmd_add(conn, args) -> None:
         die(f"不支持的算法: {algo}")
     if typ == "hotp" and not (0 <= counter < 2**64):
         die("counter 超出范围")
-    secret = decode_secret(secret_str, is_hex=is_hex)
+    secret = decode_secret(secret_str, is_hex=is_hex,
+                           hide_values=bool(args.secret_stdin or args.uri_stdin))
     if len(secret) == 0:
         die("secret 不能为空")
 
@@ -452,12 +492,17 @@ def cmd_set_code(conn, args) -> None:
     info = select_oath(conn)
     if "challenge" in info:
         ensure_validated(conn, args)
-    new_code = args.new_code or getpass.getpass("新的 OATH access code: ")
-    confirm = getpass.getpass("再次输入新的 OATH access code: ")
-    if new_code != confirm:
-        die("两次输入不一致。")
-    if not new_code:
-        die("access code 不能为空。")
+    if args.new_code_stdin:
+        new_code = read_stdin_line()
+        if not new_code:
+            die("access code 不能为空。")
+    else:
+        new_code = args.new_code or getpass.getpass("新的 OATH access code: ")
+        confirm = getpass.getpass("再次输入新的 OATH access code: ")
+        if new_code != confirm:
+            die("两次输入不一致。")
+        if not new_code:
+            die("access code 不能为空。")
     algo = ALGOS[args.algo]
     challenge = os.urandom(8)
     response = hmac.new(new_code.encode("utf-8"), challenge, HASHES[algo]).digest()
@@ -484,7 +529,10 @@ def build_parser():
         description="Pico FIDO YKOATH / TOTP / HOTP 管理工具",
     )
     parser.add_argument("--reader", help="PC/SC 读卡器名称子串（默认自动选择 Pico）")
-    parser.add_argument("--access-code", help="OATH access code（不推荐放命令行；默认交互提示或读取 PICOKEY_OATH_CODE）")
+    access_group = parser.add_mutually_exclusive_group()
+    access_group.add_argument("--access-code", help="OATH access code（不推荐放命令行；默认交互提示或读取 PICOKEY_OATH_CODE）")
+    access_group.add_argument("--access-code-stdin", action="store_true",
+                              help="从 stdin 第一行读取 OATH access code（空行表示空）")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("info", help="查看 OATH 应用信息")
@@ -498,6 +546,10 @@ def build_parser():
     p.add_argument("name", nargs="?", help="账户名，如 GitHub:user")
     p.add_argument("secret", nargs="?", help="Base32 secret（或配合 --hex 使用十六进制）")
     p.add_argument("--uri", help="otpauth:// URI（可替代 name/secret）")
+    p.add_argument("--secret-stdin", action="store_true",
+                   help="从 stdin 下一行读取 secret（与位置 secret/--uri 互斥）")
+    p.add_argument("--uri-stdin", action="store_true",
+                   help="从 stdin 下一行读取 otpauth:// URI（与 --uri/位置 secret 互斥）")
     p.add_argument("--issuer", help="给账户名添加 issuer 前缀")
     p.add_argument("--type", choices=["totp", "hotp"], default="totp", help="TOTP 或 HOTP（默认 totp）")
     p.add_argument("--algo", choices=["SHA1", "SHA256", "SHA512"], help="HMAC 算法（默认 SHA1）")
@@ -529,7 +581,10 @@ def build_parser():
 
     p = sub.add_parser("set-code", help="设置/修改 OATH access code")
     p.add_argument("--algo", choices=["SHA1", "SHA256", "SHA512"], default="SHA1", help="access code HMAC 算法")
-    p.add_argument("--new-code", help="新的 access code（默认交互输入）")
+    new_code_group = p.add_mutually_exclusive_group()
+    new_code_group.add_argument("--new-code", help="新的 access code（默认交互输入）")
+    new_code_group.add_argument("--new-code-stdin", action="store_true",
+                                help="从 stdin 下一行读取新的 access code（不再二次确认）")
     p.set_defaults(func=cmd_set_code)
 
     p = sub.add_parser("clear-code", help="清除 OATH access code")
@@ -537,9 +592,26 @@ def build_parser():
     return parser
 
 
+def validate_args(parser, args) -> None:
+    if args.command == "add":
+        if args.secret_stdin and args.uri_stdin:
+            parser.error("--secret-stdin 与 --uri-stdin 不能同时使用")
+        if args.secret_stdin and args.uri:
+            parser.error("--secret-stdin 与 --uri 不能同时使用")
+        if args.secret_stdin and args.secret is not None:
+            parser.error("--secret-stdin 不能与位置参数 secret 同时使用")
+        if args.uri_stdin and args.uri:
+            parser.error("--uri-stdin 与 --uri 不能同时使用")
+        if args.uri_stdin and args.secret is not None:
+            parser.error("--uri-stdin 不能与位置参数 secret 同时使用")
+
+
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
+    validate_args(parser, args)
+    if getattr(args, "access_code_stdin", False):
+        args._access_code_stdin_value = read_stdin_line()
     try:
         conn, name = open_connection(args.reader)
         print(f"使用读卡器: {name}", file=sys.stderr)
