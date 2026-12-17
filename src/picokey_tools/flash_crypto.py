@@ -143,7 +143,9 @@ OATH_SECURE_KEY_MAGIC = b"OATH"
 OATH_SECURE_KEY_VERSION = 1
 OATH_SECURE_KEY_OVERHEAD = len(OATH_SECURE_KEY_MAGIC) + 1 + 12 + 16  # 33
 
-_HKDF_INFO_DEVICE_ROOT = b"DEVICE/ROOT"
+# 固件调用 mbedtls_hkdf(..., "DEVICE/ROOT", 12, ...)，长度 12 包含字面量结尾
+# NUL，实际 info 为 12 字节 b"DEVICE/ROOT\x00"；不可去掉结尾 \x00。
+_HKDF_INFO_DEVICE_ROOT = b"DEVICE/ROOT\x00"
 _HKDF_SALT_NO_OTP = b"NO-OTP"
 _HKDF_INFO_PIN_VERIFY = b"PIN/VERIFY"
 _HKDF_INFO_PIN_TOKEN = b"PIN/TOKEN"
@@ -266,7 +268,11 @@ def _hkdf_sha256(ikm: bytes, salt: Optional[bytes], info: bytes, length: int) ->
 # PIN / KDF
 # ---------------------------------------------------------------------------
 def derive_kbase(serial_hash: bytes) -> bytes:
-    """``derive_kbase``：RP2040 无 OTP，HKDF(salt="NO-OTP", ikm=serial_hash, info="DEVICE/ROOT")。"""
+    """``derive_kbase``：RP2040 无 OTP，HKDF(salt="NO-OTP", ikm=serial_hash, info=b"DEVICE/ROOT\\x00")。
+
+    固件调用 ``mbedtls_hkdf(..., "DEVICE/ROOT", 12, ...)``，长度 12 包含
+    字面量结尾 NUL，因此 info 是 12 字节而非 11 字节，禁止去掉 ``\\x00``。
+    """
     sh = _to_bytes(serial_hash, "serial_hash")
     _require_len(sh, SHA256_DIGEST_LENGTH, "serial_hash")
     return _hkdf_sha256(sh, _HKDF_SALT_NO_OTP, _HKDF_INFO_DEVICE_ROOT, 32)

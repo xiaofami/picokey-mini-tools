@@ -62,8 +62,9 @@ def _hkdf_sha256(ikm: bytes, salt: bytes, info: bytes, length: int = 32) -> byte
     return out[:length]
 
 
-# derive_kbase: HKDF(salt="NO-OTP", ikm=serial_hash, info="DEVICE/ROOT")
-KBASE = _hkdf_sha256(SERIAL_HASH, b"NO-OTP", b"DEVICE/ROOT", 32)
+# derive_kbase: HKDF(salt="NO-OTP", ikm=serial_hash, info=b"DEVICE/ROOT\x00")
+# 固件 mbedtls_hkdf(..., "DEVICE/ROOT", 12, ...) 的长度包含结尾 NUL（12 字节）。
+KBASE = _hkdf_sha256(SERIAL_HASH, b"NO-OTP", b"DEVICE/ROOT\x00", 32)
 # derive_oath_key: HKDF(salt=serial_hash, ikm=kbase, info="OATH/KEYS")
 OATH_KEY = _hkdf_sha256(KBASE, SERIAL_HASH, b"OATH/KEYS", 32)
 

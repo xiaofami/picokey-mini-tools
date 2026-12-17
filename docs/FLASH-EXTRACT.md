@@ -158,7 +158,8 @@ picokey-flash-extract backup.bin --pin-env MY_FIDO_PIN
 ## 离线原理
 
 1. **设备身份 → kbase**：从 phy marker 读取 8 字节 UID，计算 `serial_hash = SHA256(uid)`。RP2040 没有 OTP 密钥，因此：
-   `kbase = HKDF-SHA256(salt=b"NO-OTP", ikm=serial_hash, info=b"DEVICE/ROOT", len=32)`。
+   `kbase = HKDF-SHA256(salt=b"NO-OTP", ikm=serial_hash, info=b"DEVICE/ROOT\x00", len=32)`。
+   固件调用 `mbedtls_hkdf(..., "DEVICE/ROOT", 12, ...)`，长度 12 包含字符串字面量结尾的 NUL（`\x00`），因此 info 实际为 12 字节 `b"DEVICE/ROOT\x00"`，结尾的 NUL 不可省略。
 2. **PIN → session_pin → keydev**：
    `pin16 = SHA256(PIN)[:16]`，`kver = HMAC-SHA256(kbase, pin16)`；`EF_PIN` 中的 verifier 通过常量时间比较校验 PIN（verifier 不匹配即 PIN 校验失败，返回退出码 2）。
    会话密钥 `session_pin = HKDF-SHA256(salt=serial_hash, ikm=kver, info=b"PIN/TOKEN", len=32)`。

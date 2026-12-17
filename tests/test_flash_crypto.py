@@ -14,6 +14,8 @@ except ImportError:  # pragma: no cover
     from tests.synth import TEST_SERIAL_HASH, TEST_UID
 
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 from picokey_tools import flash_crypto as fc
@@ -22,32 +24,34 @@ from picokey_tools import flash_crypto as fc
 PIN = "123456"
 WRONG_PIN = "738159"
 PIN16_HEX = "8d969eef6ecad3c29a3a629280e686cf"
-KBASE_HEX = "328346aa1b32c2e72ba5e60a64272fd4d0260b0f2ca0100cca5de3cb211032a5"
-VERIFIER_HEX = "f39e155169e2833a5040c49367538f02863bb9256ed0461bafee034f1dba6dc5"
-SESSION_PIN_HEX = "49c8ddb14fe2cda3fdf5f154aba27907b9bf67497a0e6ec2243a9eb54b6f71e9"
-OATH_KEY_HEX = "5f7c869200d41b166b6bd0a75fc32941c84fc2b264ff3d424d21deb659eb1e37"
-EF_PIN_HEX = "080601f39e155169e2833a5040c49367538f02863bb9256ed0461bafee034f1dba6dc5"
+# 固件 mbedtls_hkdf(..., "DEVICE/ROOT", 12, ...) 的长度包含字面量结尾 NUL。
+DEVICE_ROOT_INFO = b"DEVICE/ROOT\x00"
+KBASE_HEX = "cfd347679035b76fd7e60a03f425ffdf96f35f24eeebffa74bcad7cbfba0ab8f"
+VERIFIER_HEX = "29bbe2d6ecda8895492bfd4e822fd64269eb4db5ca0f1eec97875c22ba76943f"
+SESSION_PIN_HEX = "1ccf489b25fd197e41ee820bbd204614f45d740bb6da5d5ada9104ec226ed6a6"
+OATH_KEY_HEX = "a81590a9f6cfbb1740329030e642f5f7bba3a2b05f5b87dd4ff159d81bb6e22b"
+EF_PIN_HEX = "08060129bbe2d6ecda8895492bfd4e822fd64269eb4db5ca0f1eec97875c22ba76943f"
 DOUBLE_HASH_PIN_HEX = "9c32dbc7869db717509afa83fe44e83f1306b8438b991581d96cc84d9f63b9ae"
 EF_PIN_LEGACY_HEX = "0806" + DOUBLE_HASH_PIN_HEX
 
 KEYDEV_HEX = "00112233445566778899aabbccddeeff0f1e2d3c4b5a69788796a5b4c3d2e1f0"
-CBC_CT_HEX = "34aec6168fc4a3a2a6cb8d27d01a5f64a337a554e49de3076396a74f7a435d04"
+CBC_CT_HEX = "7c4a0ce8876583f81c1f594bdc607fff1364df71878e85209112daaf8e061ba1"
 KEYDEV_V2_HEX = (
     "03a0a1a2a3a4a5a6a7a8a9aaab"
-    "941779d9b9010045cad156fef1ce29d118038c2029a71fde4fbab1ff73cf66a820"
-    "79a6d22e0fc584387b81e2d9f5ac0d"
+    "303a5020ee5e70094d555248c39dfeb1a3b3d5b17c608d93c3c22adaa182c1a4"
+    "4b4d1af86f46ec32b7cc48bdeb3e947c"
 )
 KEYDEV_V1_HEX = (
     "02b0b1b2b3b4b5b6b7b8b9babb"
-    "9fe4b537979d1a50869d5f74542b1dd9f8bfdd0bf936f26aca9c4811505edfa81e"
-    "9bba95c250b77aa6bb5d9341fc8302"
+    "88167d2e57765b8d529c5eb7b46260afa76a7a0c894358294503c1a9bda34215"
+    "c25e145d7b3ac2ad3395f0b04f049530"
 )
 KEYDEV_F1_HEX = "01" + CBC_CT_HEX
 
 OATH_PLAIN_HEX = "20060102030405060708090a0b0c0d0e0f10111213"
 OATH_SECURE_HEX = (
     "4f415448010102030405060708090a0b0c"
-    "98a152d6bdfa1b33dfcf8cc57b0c95b65448a6d5462c6cc3fc4255e3bc0ad91f1bc5e171a0"
+    "1bc2881a36338e75aa419fb90db4250634b3f821cb72044e7e70dd0cf09d0cdd39b18ed0c2"
 )
 
 RP_HASH_HEX = "a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce1947"
@@ -134,10 +138,21 @@ def _ref_hkdf(ikm: bytes, salt: bytes | None, info: bytes, length: int, hashmod)
 
 
 def _ref_kenc2(key: bytes) -> bytes:
-    kbase = _ref_hkdf(SERIAL_HASH, b"NO-OTP", b"DEVICE/ROOT", 32, hashlib.sha256)
+    kbase = _ref_hkdf(
+        SERIAL_HASH, b"NO-OTP", DEVICE_ROOT_INFO, 32, hashlib.sha256
+    )
     return _ref_hkdf(
         kbase + key, SERIAL_HASH, b"PIN/ENC2", 32, hashlib.sha256
     )
+
+
+def _ref_hmac_sha256(key: bytes, msg: bytes) -> bytes:
+    return hmac.new(key, msg, hashlib.sha256).digest()
+
+
+def _ref_aes_cbc_encrypt_nopad(key: bytes, iv: bytes, data: bytes) -> bytes:
+    encryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
+    return encryptor.update(data) + encryptor.finalize()
 
 
 class PinKdfTests(unittest.TestCase):
@@ -149,7 +164,9 @@ class PinKdfTests(unittest.TestCase):
         )
         # 用独立 HKDF 参考实现复核硬编码向量，避免实现与测试同源循环。
         self.assertEqual(
-            _ref_hkdf(SERIAL_HASH, b"NO-OTP", b"DEVICE/ROOT", 32, hashlib.sha256).hex(),
+            _ref_hkdf(
+                SERIAL_HASH, b"NO-OTP", DEVICE_ROOT_INFO, 32, hashlib.sha256
+            ).hex(),
             KBASE_HEX,
         )
         self.assertEqual(
@@ -172,6 +189,63 @@ class PinKdfTests(unittest.TestCase):
             ).hex(),
             OATH_KEY_HEX,
         )
+        kbase = bytes.fromhex(KBASE_HEX)
+        pin16 = bytes.fromhex(PIN16_HEX)
+        session_hex = _ref_hkdf(
+            _ref_hmac_sha256(kbase, pin16),
+            SERIAL_HASH,
+            b"PIN/TOKEN",
+            32,
+            hashlib.sha256,
+        ).hex()
+        self.assertEqual(session_hex, SESSION_PIN_HEX)
+        self.assertEqual(EF_PIN_HEX, "080601" + VERIFIER_HEX)
+        cbc_ct = _ref_aes_cbc_encrypt_nopad(kbase, SERIAL_HASH[:16], KEYDEV)
+        self.assertEqual(cbc_ct.hex(), CBC_CT_HEX)
+        session = bytes.fromhex(SESSION_PIN_HEX)
+        v2_nonce = bytes.fromhex("a0a1a2a3a4a5a6a7a8a9aaab")
+        v2_kenc = _ref_hkdf(
+            kbase + session, SERIAL_HASH, b"PIN/ENC2", 32, hashlib.sha256
+        )
+        v2 = bytes([0x03]) + v2_nonce + AESGCM(v2_kenc).encrypt(
+            v2_nonce, cbc_ct, SERIAL_HASH
+        )
+        self.assertEqual(v2.hex(), KEYDEV_V2_HEX)
+        v1_nonce = bytes.fromhex("b0b1b2b3b4b5b6b7b8b9babb")
+        v1_kenc = _ref_hkdf(
+            session, SERIAL_HASH, b"PIN/ENC", 32, hashlib.sha256
+        )
+        v1 = bytes([0x02]) + v1_nonce + AESGCM(v1_kenc).encrypt(
+            v1_nonce, cbc_ct, SERIAL_HASH
+        )
+        self.assertEqual(v1.hex(), KEYDEV_V1_HEX)
+        oath_key = bytes.fromhex(OATH_KEY_HEX)
+        oath_nonce = bytes.fromhex("0102030405060708090a0b0c")
+        oath_kenc = _ref_hkdf(
+            kbase + oath_key, SERIAL_HASH, b"PIN/ENC2", 32, hashlib.sha256
+        )
+        oath_secure = b"OATH\x01" + oath_nonce + AESGCM(oath_kenc).encrypt(
+            oath_nonce, bytes.fromhex(OATH_PLAIN_HEX), SERIAL_HASH
+        )
+        self.assertEqual(oath_secure.hex(), OATH_SECURE_HEX)
+
+    def test_device_root_info_includes_trailing_nul(self):
+        self.assertEqual(fc._HKDF_INFO_DEVICE_ROOT, b"DEVICE/ROOT\x00")
+        self.assertEqual(len(fc._HKDF_INFO_DEVICE_ROOT), 12)
+        self.assertTrue(fc._HKDF_INFO_DEVICE_ROOT.endswith(b"\x00"))
+        expected = _ref_hkdf(
+            SERIAL_HASH, b"NO-OTP", DEVICE_ROOT_INFO, 32, hashlib.sha256
+        )
+        old_no_nul = _ref_hkdf(
+            SERIAL_HASH,
+            b"NO-OTP",
+            DEVICE_ROOT_INFO[:-1],
+            32,
+            hashlib.sha256,
+        )
+        self.assertEqual(fc.derive_kbase(SERIAL_HASH), expected)
+        self.assertNotEqual(fc.derive_kbase(SERIAL_HASH), old_no_nul)
+        self.assertEqual(fc.derive_kbase(SERIAL_HASH).hex(), KBASE_HEX)
 
     def test_pin_digest_and_known_derivations(self):
         pin16 = fc.pin_digest16(PIN)
