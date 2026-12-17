@@ -48,6 +48,11 @@ def _secret_forms() -> set[str]:
         forms.add(fixture.pin)
         forms.add(fixture.wrong_pin)
         forms.add(fixture.keydev.hex())
+        # 摘要/错误输出不得包含源或目标设备的完整 UID（或 serial hash）。
+        forms.add(fixture.uid.hex())
+        forms.add(fixture.uid.hex().upper())
+        forms.add(fixture.serial_hash.hex())
+        forms.add(fixture.serial_hash.hex().upper())
         for cred in fixture.resident_credentials:
             raw_hex = cred["private_key_hex"]
             forms.add(raw_hex)

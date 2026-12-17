@@ -786,17 +786,18 @@ def _format_summary(
     baseline_resident: Sequence[ct.ResidentCredential],
     baseline_oath: Sequence[oe.OathAccount],
     outcome: _ImportOutcome,
-    target_uid: bytes,
 ) -> str:
     lines: list[str] = []
-    lines.append("== 跨设备凭据导入摘要（不含 secret/私钥/PIN/keydev/code） ==")
+    lines.append(
+        "== 跨设备凭据导入摘要（不含 secret/私钥/PIN/keydev/code/完整 UID） =="
+    )
     lines.append(f"源类型: {source_label}")
     lines.append(
         f"源凭据: resident={len(bundle.credentials)}，"
         f"OATH={len(bundle.oath_accounts)}"
     )
     lines.append(f"导入范围 (--only): {args.only}")
-    lines.append(f"目标设备 UID: {target_uid.hex()}")
+    lines.append("目标镜像校验: 通过（phy marker/PIN/EF_PIN/EF_KEY_DEV/已有凭据已校验）")
     lines.append(
         f"目标原有凭据: resident={len(baseline_resident)}，"
         f"OATH={len(baseline_oath)}"
@@ -920,7 +921,6 @@ def _run(args: argparse.Namespace) -> int:
         baseline_resident=baseline_resident,
         baseline_oath=baseline_oath,
         outcome=outcome,
-        target_uid=target_uid,
     )
 
     if args.dry_run:
