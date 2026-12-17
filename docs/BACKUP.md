@@ -16,9 +16,7 @@ RP2040 没有 RP2350/ESP32-S3 的安全启动和 OTP 密钥保护，处于 BOOTS
 
 ## 备份
 
-### 方式 A：设备已在 BOOTSEL 模式
-
-拔下设备 → 按住 BOOTSEL → 插上 USB → 出现 `RPI-RP2` 后：
+运行命令后按提示**手动进入 BOOTSEL**（拔下设备 → 按住 BOOTSEL/BOOT → 插上 USB → 出现 `RPI-RP2` 后松开），程序自动检测并继续；如果设备已经在 BOOTSEL 模式，则直接执行，无需再次插拔：
 
 ```bash
 picokey-flash-backup
@@ -30,19 +28,9 @@ picokey-flash-backup
 - `picokey-flash-YYYYmmdd-HHMMSS.bin`：原始 Flash 二进制（便于检查/提取）
 - `picokey-flash-YYYYmmdd-HHMMSS.sha256`：校验值
 
-### 方式 B：设备当前正常运行
-
-```bash
-picokey-flash-backup --reboot
-```
-
-脚本会提示你**先按住设备上的 BOOTSEL/BOOT 键不放**，按回车后发送普通重启命令，保持按住直到出现 `RPI-RP2`；`picotool` 检测到设备后会自动备份。
-
-> 如果当前固件/USB 状态导致自动重启没进入 BOOTSEL，最可靠的方法仍然是：拔下设备 → 按住 BOOTSEL → 插上 USB。
-
 ## 恢复
 
-设备进入 BOOTSEL 模式后：
+运行恢复命令后会先校验备份文件与 `picotool`，再确认 `RESTORE`（`-y/--yes` 可跳过确认），然后按提示**手动进入 BOOTSEL**（拔下设备 → 按住 BOOTSEL/BOOT → 插上 USB → 出现 `RPI-RP2` 后松开），程序自动检测并继续；如果设备已在 BOOTSEL 模式则直接写入：
 
 ```bash
 picokey-flash-restore picokey-flash-YYYYmmdd-HHMMSS.uf2
@@ -56,10 +44,10 @@ picokey-flash-restore picokey-flash-YYYYmmdd-HHMMSS.uf2
 
 ## 升级前建议流程
 
-1. 先做一次 `picokey-flash-backup --reboot`
+1. 先做一次 `picokey-flash-backup`（按提示手动进入 BOOTSEL，程序自动检测并继续）
 2. 检查备份文件大小与 sha256
 3. 再执行 `scripts/build-firmware.sh` 或刷写新固件
-4. 如果升级后发现凭据丢失/异常，进入 BOOTSEL 模式用 `picokey-flash-restore` 整片恢复
+4. 如果升级后发现凭据丢失/异常，运行 `picokey-flash-restore` 并按提示手动进入 BOOTSEL，自动检测后整片恢复到同一块设备
 
 ## 从原始镜像提取凭据？
 

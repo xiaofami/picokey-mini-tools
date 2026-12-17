@@ -50,13 +50,13 @@ FORCE_BUTTON_WAIT=1 \
 
 ## 3. 刷写固件
 
-设备进入 BOOTSEL 模式（拔下后按住 BOOTSEL 键再插上 USB），出现 `RPI-RP2` 挂载点后：
+执行命令后按提示**手动进入 BOOTSEL**（拔下设备 → 按住 BOOTSEL/BOOT → 插上 USB → 出现 `RPI-RP2` 后松开），程序自动检测并继续；设备已在 BOOTSEL 模式时直接执行：
 
 ```bash
 ./scripts/flash-firmware.sh out/pico_fido_pico-8.2.uf2
 ```
 
-也可以手动复制 UF2 到 `RPI-RP2` 盘。
+也可以按同样步骤手动复制 UF2 到 `RPI-RP2` 盘。
 
 ## 4. 需要清空旧数据时
 

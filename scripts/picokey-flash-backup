@@ -5,11 +5,14 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-用法: picokey-flash-backup [--reboot] [output.uf2]
+用法: picokey-flash-backup [--reboot] [--stay-bootsel] [output.uf2]
 
-  --reboot     如果设备不在 BOOTSEL 模式，尝试通过 picokey-phy bootsel 重启（需先按住 BOOTSEL 再回车）
+  --reboot     仅为兼容保留（已弃用）：不再自动重启进入 BOOTSEL，请按提示手动进入
   --stay-bootsel  备份完成后保持在 BOOTSEL 模式（默认会自动重启回正常固件）
   output.uf2   输出文件名（默认: picokey-flash-YYYYmmdd-HHMMSS.uf2）
+
+设备不在 BOOTSEL 模式时，脚本会输出手动进入步骤并等待检测：
+拔下设备 → 按住 BOOTSEL/BOOT → 插上 USB → 出现 RPI-RP2 后松开。
 EOF
 }
 
@@ -26,28 +29,36 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+if [ "$REBOOT" -eq 1 ]; then
+    echo "提示: --reboot 仅为兼容保留，不再自动重启进入 BOOTSEL；请按提示手动进入。" >&2
+fi
+
 if ! command -v picotool >/dev/null 2>&1; then
     echo "未找到 picotool，请先运行 ./scripts/install-picotool.sh" >&2
     exit 1
 fi
 
-if ! picotool info >/dev/null 2>&1; then
-    if [ "$REBOOT" -eq 1 ] && command -v picokey-phy >/dev/null 2>&1; then
-        echo "设备不在 BOOTSEL 模式，尝试通过 rescue 接口重启..."
-        picokey-phy bootsel || true
-        for _ in $(seq 1 40); do
-            if picotool info >/dev/null 2>&1; then break; fi
-            sleep 0.5
-        done
+# 若已在 BOOTSEL 模式直接继续；否则提示手动进入并无限轮询直到检测到设备（Ctrl-C 取消）。
+wait_for_bootsel() {
+    if picotool info >/dev/null 2>&1; then
+        return 0
     fi
-fi
+    cat >&2 <<'EOF'
+未检测到处于 BOOTSEL 模式的 RP 设备。
+请手动进入 BOOTSEL 模式：
+  1. 拔下设备
+  2. 按住 BOOTSEL/BOOT 键
+  3. 插上 USB
+  4. 出现 RPI-RP2 后松开
+等待进入 BOOTSEL 模式...（按 Ctrl-C 取消）
+EOF
+    while ! picotool info >/dev/null 2>&1; do
+        sleep "${PICOKEY_BOOTSEL_POLL_INTERVAL:-0.5}"
+    done
+    echo "已检测到 BOOTSEL 设备，继续执行..." >&2
+}
 
-if ! picotool info >/dev/null 2>&1; then
-    echo "未检测到处于 BOOTSEL 模式的 RP 设备。" >&2
-    echo "请拔下设备，按住 BOOTSEL 键再插上 USB（出现 RPI-RP2），然后重试。" >&2
-    echo "也可以加 --reboot 尝试由工具触发重启（需要按设备按键确认）。" >&2
-    exit 1
-fi
+wait_for_bootsel
 
 if [ -z "$OUT" ]; then
     OUT="picokey-flash-$(date +%Y%m%d-%H%M%S).uf2"

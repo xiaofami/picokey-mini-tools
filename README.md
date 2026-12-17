@@ -9,8 +9,8 @@
 - **`picokey-credential-import`**：跨 RP2040 设备迁移凭据：离线把旧设备备份/导出 JSON 中的 resident passkey 与 OATH/TOTP/HOTP 写入新设备自己的整片备份副本，生成 `patched.bin`/`patched.uf2` 后再恢复到同一块新设备
 - **`scripts/setup-ccid.sh`**：把 `2e8a:10fe` 加入系统 `libccid`，让 PC/SC 识别 Pico Key 的 CCID 接口
 - **`scripts/build-firmware.sh`**：从源码编译 Pico FIDO（默认 v8.2 / RP2040 `pico`）
-- **`scripts/flash-firmware.sh`**：将 UF2 写入处于 BOOTSEL 模式的 RP2040 设备
-- **`picokey-flash-backup` / `picokey-flash-restore`**：利用 RP2040 BOOTSEL/PICOBOOT 导出/恢复整片 Flash（升级前备份凭据）
+- **`scripts/flash-firmware.sh`**：运行后按提示手动进入 BOOTSEL，自动检测到 `RPI-RP2` 后写入 UF2 固件
+- **`picokey-flash-backup` / `picokey-flash-restore`**：运行后按提示手动进入 BOOTSEL，自动检测并继续，利用 PICOBOOT 导出/恢复整片 Flash（升级前备份凭据）；设备已在 BOOTSEL 时直接执行
 - **`scripts/install-picotool.sh`**：安装 picotool（预编译或源码编译）
 - **`.github/workflows/build-firmware.yml`**：GitHub Actions 自动跟随上游最新稳定 tag 编译固件并发布到 GitHub Releases
 - **`.github/workflows/tests.yml`**：GitHub Actions 离线单元测试工作流（`push` / `pull_request` / `workflow_dispatch`，Python 3.11/3.12 + `uv` + `cryptography>=41`，不依赖真实备份或设备）
@@ -133,7 +133,7 @@ TOTP 默认周期为 30 秒，可用 `picokey-oath code --period N` 指定其他
 # 编译（默认 Pico FIDO v8.2，RP2040 pico 板）
 ./scripts/build-firmware.sh
 
-# 设备按住 BOOTSEL 插入后刷写
+# 运行后按提示手动进入 BOOTSEL，自动检测后刷写
 ./scripts/flash-firmware.sh out/pico_fido_pico-8.2.uf2
 ```
 
@@ -165,20 +165,21 @@ RP2040 无硬件读保护，可在 BOOTSEL 模式下用 `picotool` 直接导出�
 # 安装 picotool（预编译或源码编译）
 ./scripts/install-picotool.sh
 
-# 设备运行中：提示按住 BOOTSEL 后重启进入 BOOTSEL 并备份
-picokey-flash-backup --reboot
-
-# 设备已在 BOOTSEL 模式
+# 备份：运行后按提示手动进入 BOOTSEL，程序自动检测并继续
+# （拔下设备 → 按住 BOOTSEL/BOOT → 插上 USB → 出现 RPI-RP2 后松开）
 picokey-flash-backup
 ```
 
-会生成 `.uf2`（可恢复镜像）、`.bin`（原始 Flash）和 `.sha256`。
+设备已在 BOOTSEL 模式时无需再次插拔，直接执行 `picokey-flash-backup` 即可。会生成 `.uf2`（可恢复镜像）、`.bin`（原始 Flash）和 `.sha256`。
 
 恢复（整片写回，包含旧固件与凭据）：
 
 ```bash
+# 先校验文件并确认 RESTORE，再按提示手动进入 BOOTSEL，自动检测后写入
 picokey-flash-restore picokey-flash-YYYYmmdd-HHMMSS.uf2
 ```
+
+设备已在 BOOTSEL 模式时直接写入；未进入时会先提示 `RESTORE` 确认，再提示手动进入并自动等待检测。
 
 离线查看备份结构 / 提取凭据（`--structure-only` 不需要 PIN 且不输出 secret）：
 

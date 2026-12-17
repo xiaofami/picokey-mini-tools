@@ -84,15 +84,14 @@ picokey-credential-import --from-json creds.json --target-backup target.bin \
 ## 恢复步骤
 
 1. **核对**：确认 `patched.bin`/`patched.uf2` 是由**目标设备自己的 `target.bin`** 生成的，并且新设备自备份后没有其它重要变更。若不确定，重新对新设备做一次备份并重跑导入。
-2. **进入 BOOTSEL**：拔下新设备 → 按住 BOOTSEL → 插上 USB，出现 `RPI-RP2`。
-3. **写回同一块新设备**：
+2. **写回同一块新设备**：
 
    ```bash
    picokey-flash-restore patched.uf2
    ```
 
-   必须写回**制作 `target.bin` 的那一块新设备**，不要刷到第三块板或旧设备。
-4. **重启后验证**：
+   运行后按提示**手动进入 BOOTSEL**（拔下设备 → 按住 BOOTSEL/BOOT → 插上 USB → 出现 `RPI-RP2` 后松开），程序自动检测并继续；设备已在 BOOTSEL 模式时直接写入。必须写回**制作 `target.bin` 的那一块新设备**，不要刷到第三块板或旧设备。
+3. **重启后验证**：
    ```bash
    picokey info
    picokey creds list
@@ -100,7 +99,7 @@ picokey-credential-import --from-json creds.json --target-backup target.bin \
    picokey-oath code
    ```
    用真实网站/服务做一次 passkey 登录验证；HOTP 账户可用 `picokey-oath code <名称>` 观察计数器是否推进。
-5. **保留原始 target 备份**：把导入前的 `target.bin`/`target.uf2`（以及校验值）保存在安全位置，若恢复后出现异常，可用 `picokey-flash-restore` 写回原始目标备份，完全回到导入前状态。验证无误后，按需安全删除 `patched.*` 与临时导出 JSON。
+4. **保留原始 target 备份**：把导入前的 `target.bin`/`target.uf2`（以及校验值）保存在安全位置，若恢复后出现异常，可用 `picokey-flash-restore` 写回原始目标备份，完全回到导入前状态。验证无误后，按需安全删除 `patched.*` 与临时导出 JSON。
 
 ## 行为与限制
 

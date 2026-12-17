@@ -45,7 +45,9 @@ cat <<'EOF'
   picokey-phy read
   picokey-phy preset zero
   picokey-oath list
-  picokey-flash-backup --reboot
+  picokey-flash-backup
+  # 运行 picokey-flash-backup 后按提示手动进入 BOOTSEL
+  # （拔下设备 → 按住 BOOTSEL/BOOT → 插上 USB → 出现 RPI-RP2 后松开），程序自动检测并继续
 
 离线解析 Flash 备份（只读，无需设备连接）：
 
