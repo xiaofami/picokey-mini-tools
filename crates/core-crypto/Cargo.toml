@@ -1,0 +1,17 @@
+[package]
+name = "core-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sha2.workspace = true
+hmac.workspace = true
+hkdf.workspace = true
+digest.workspace = true
+aes.workspace = true
+aes-gcm.workspace = true
+chacha20poly1305.workspace = true
+zeroize.workspace = true
+thiserror.workspace = true

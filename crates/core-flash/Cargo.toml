@@ -1,0 +1,12 @@
+[package]
+name = "core-flash"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+core-crypto.workspace = true
+crc32fast.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true

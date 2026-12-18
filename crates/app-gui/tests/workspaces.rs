@@ -1,0 +1,718 @@
+//! T5 工作区行为测试：全部使用 core 的 fake backend 与合成镜像，
+//! 不接触真实设备、真实备份或真实 PIN。
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use app_gui::notifications::NotifyLevel;
+use app_gui::state::{FixedClock, TaskUpdate};
+use app_gui::workspaces::backup::{BackupMode, BackupWorkspace, WizardStep};
+use app_gui::workspaces::ctap::CtapWorkspace;
+use app_gui::workspaces::oath::OathWorkspace;
+use app_gui::workspaces::offline::{ExtractView, OfflineWorkspace};
+use app_gui::workspaces::phy::PhyWorkspace;
+use core_backup::extract::{extract_credentials, ExtractedBundle};
+use core_backup::json_schema::{CredentialJson, ExtractDocument, OathAccountJson};
+use core_backup::picotool::{BootselDevice, BootselWait, PicotoolError, PicotoolRunner};
+use core_crypto::kdf;
+use core_ctap::{sample_resident, Device, FakeDevice};
+use core_flash::ef::{EF_KEY_DEV_FID, EF_PIN_FID};
+use core_flash::testing::{make_flash_image, FlashRecord, TEST_UID};
+use core_oath::card::{OathCard, INS_CALCULATE};
+use core_oath::fake::FakeCard;
+use core_oath::OathKind;
+use core_phy::tlv::{PhyTlv, TAG_LED_BRIGHTNESS};
+use core_phy::FakePhyBackend;
+use zeroize::Zeroizing;
+
+const PIN: &str = "123456";
+const SECRET_B32: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("app-gui-ws-{tag}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// 2 MiB 合成镜像：EF_PIN（指定 PIN 的 verifier）+ raw32 EF_KEY_DEV。
+fn base_image(pin: &str) -> Vec<u8> {
+    let pin16 = kdf::pin_digest16(pin.as_bytes());
+    let verifier = kdf::pin_derive_verifier(&pin16, &kdf::sha256(&TEST_UID)).unwrap();
+    let mut ef_pin = vec![0x05u8, pin.len() as u8, 1];
+    ef_pin.extend_from_slice(&verifier);
+    make_flash_image(
+        &[
+            FlashRecord::new(EF_PIN_FID as u32, ef_pin),
+            FlashRecord::new(EF_KEY_DEV_FID as u32, vec![0x5Au8; 32]),
+        ],
+        &TEST_UID,
+    )
+}
+
+/// 可注入的 picotool：可指定前 N 次探测失败，并记录命令（不含数据）。
+struct FakePicotool {
+    image: Vec<u8>,
+    probes: RefCell<Vec<Result<(), PicotoolError>>>,
+    calls: Arc<Mutex<Vec<String>>>,
+}
+
+impl FakePicotool {
+    fn new(image: Vec<u8>) -> Self {
+        Self {
+            image,
+            probes: RefCell::new(Vec::new()),
+            calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn with_probe_failures(mut self, count: usize) -> Self {
+        for _ in 0..count {
+            self.probes
+                .get_mut()
+                .push(Err(PicotoolError::DeviceNotDetected));
+        }
+        self
+    }
+
+    fn calls_handle(&self) -> Arc<Mutex<Vec<String>>> {
+        Arc::clone(&self.calls)
+    }
+}
+
+impl PicotoolRunner for FakePicotool {
+    fn probe(&self) -> Result<BootselDevice, PicotoolError> {
+        let mut probes = self.probes.borrow_mut();
+        let next = if probes.is_empty() {
+            Ok(())
+        } else {
+            probes.remove(0)
+        };
+        next.map(|()| BootselDevice {
+            description: "fake BOOTSEL".into(),
+        })
+    }
+
+    fn dump_bin(&self, output: &Path) -> Result<(), PicotoolError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("dump {}", output.display()));
+        std::fs::write(output, &self.image).unwrap();
+        Ok(())
+    }
+
+    fn load_image(&self, input: &Path) -> Result<(), PicotoolError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("load {}", input.display()));
+        Ok(())
+    }
+
+    fn flash_firmware(&self, firmware: &Path) -> Result<(), PicotoolError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("flash {}", firmware.display()));
+        Ok(())
+    }
+
+    fn reboot(&self) -> Result<(), PicotoolError> {
+        self.calls.lock().unwrap().push("reboot".into());
+        Ok(())
+    }
+}
+
+fn zero_wait(attempts: u32) -> BootselWait {
+    BootselWait {
+        poll_interval: Duration::ZERO,
+        max_attempts: Some(attempts),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CTAP
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ctap_pin_set_change_and_config() {
+    let mut device = FakeDevice::new();
+    let mut ws = CtapWorkspace::default();
+
+    ws.new_pin.set("1234");
+    ws.confirm_pin.set("1234");
+    ws.set_pin(&mut device).unwrap();
+    assert!(device.pin_is_set());
+    assert!(ws.new_pin.is_empty());
+    assert!(ws.confirm_pin.is_empty());
+    assert_eq!(ws.status, "PIN 已设置", "刷新信息不得覆盖成功反馈");
+    assert!(!ws.status.contains("1234"));
+    assert!(!format!("{ws:?}").contains("1234"));
+
+    ws.pin.set("1234");
+    ws.new_pin.set("5678");
+    ws.confirm_pin.set("0000");
+    assert!(ws.change_pin(&mut device).is_err());
+
+    ws.confirm_pin.set("5678");
+    ws.change_pin(&mut device).unwrap();
+    assert_eq!(device.pin_retries().unwrap().retries, 8);
+    assert_eq!(ws.status, "PIN 已修改");
+
+    ws.min_pin_length = 8;
+    ws.pin.set("5678");
+    ws.apply_config(&mut device).unwrap();
+    assert_eq!(device.min_pin_length_value(), 8);
+    assert_eq!(ws.status, "配置已写入");
+
+    ws.pin.set("5678");
+    ws.toggle_always_uv(&mut device).unwrap();
+    assert!(device.always_uv());
+    assert_eq!(ws.status, "alwaysUv 已切换");
+}
+
+#[test]
+fn ctap_reset_requires_exact_text_and_touch_prompt() {
+    let mut device = FakeDevice::with_pin("1234");
+    let mut ws = CtapWorkspace::default();
+
+    ws.request_reset();
+    assert!(!ws.handle_confirm(&mut device));
+    assert_eq!(device.reset_count(), 0);
+
+    *ws.confirm.input_mut() = "reset".into();
+    assert!(!ws.handle_confirm(&mut device));
+    assert_eq!(device.reset_count(), 0);
+
+    *ws.confirm.input_mut() = "RESET".into();
+    assert!(ws.handle_confirm(&mut device));
+    assert_eq!(device.reset_count(), 1);
+    assert!(!device.pin_is_set());
+    assert!(ws.status.contains("触摸"));
+}
+
+#[test]
+fn ctap_delete_keeps_pending_when_pin_missing() {
+    let mut device =
+        FakeDevice::new().with_resident(sample_resident("github.com", "alice", &[1, 2, 3]));
+    device.pin_set("1234").unwrap();
+    let mut ws = CtapWorkspace::default();
+
+    ws.request_delete("github.com", vec![1, 2, 3]);
+    *ws.confirm.input_mut() = "DELETE".into();
+    assert!(ws.handle_confirm(&mut device));
+    assert!(ws.pending_delete.is_some(), "缺少 PIN 时不得消费待删除项");
+    assert_eq!(device.resident_count(), 1);
+    assert!(ws.status.contains("PIN"));
+
+    // 补输 PIN 并重新发起确认后可正常删除。
+    ws.pin.set("1234");
+    ws.request_delete("github.com", vec![1, 2, 3]);
+    *ws.confirm.input_mut() = "DELETE".into();
+    assert!(ws.handle_confirm(&mut device));
+    assert_eq!(device.resident_count(), 0);
+}
+
+#[test]
+fn ctap_resident_list_search_delete() {
+    let mut device = FakeDevice::new()
+        .with_resident(sample_resident("github.com", "alice", &[1, 2, 3]))
+        .with_resident(sample_resident("github.com", "bob", &[4, 5, 6]))
+        .with_resident(sample_resident("example.com", "carol", &[7, 8, 9]));
+    device.pin_set("1234").unwrap();
+
+    let mut ws = CtapWorkspace::default();
+    ws.pin.set("1234");
+    ws.rp_filter = "github.com".into();
+    ws.load_resident(&mut device).unwrap();
+    assert_eq!(ws.resident.len(), 2);
+    assert!(ws.resident.iter().all(|row| row.rp_id == "github.com"));
+    assert!(ws.pin.is_empty());
+
+    ws.pin.set("1234");
+    ws.request_delete("github.com", vec![1, 2, 3]);
+    *ws.confirm.input_mut() = "DELETE".into();
+    assert!(ws.handle_confirm(&mut device));
+    assert_eq!(device.resident_count(), 2);
+    assert_eq!(ws.resident.len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// OATH
+// ---------------------------------------------------------------------------
+
+#[test]
+fn oath_totp_auto_refresh_only_on_step_boundary() {
+    let mut card = OathCard::new(FakeCard::new().with_time(59));
+    let clock = FixedClock::new(59);
+    let mut ws = OathWorkspace::default();
+    ws.connect(&mut card).unwrap();
+
+    ws.name = "rfc".into();
+    ws.secret.set(SECRET_B32);
+    ws.kind = OathKind::Totp;
+    ws.add(&mut card).unwrap();
+    ws.selected = Some("rfc".into());
+    ws.generate_selected(&mut card, 59).unwrap();
+    assert_eq!(ws.code.as_ref().unwrap().display_code(), "287082");
+
+    let calc_count = |card: &OathCard<FakeCard>| {
+        card.card()
+            .apdu_log()
+            .iter()
+            .filter(|apdu| apdu.ins == INS_CALCULATE)
+            .count()
+    };
+    assert_eq!(calc_count(&card), 1);
+
+    ws.tick(&mut card, &clock);
+    assert_eq!(calc_count(&card), 1, "同一时间步内不得重复计算");
+
+    clock.set(60);
+    ws.tick(&mut card, &clock);
+    assert_eq!(calc_count(&card), 2, "跨时间步应自动刷新");
+    assert_eq!(ws.code.as_ref().unwrap().remaining, Some(30));
+    assert_eq!(ws.last_step, Some(2));
+}
+
+#[test]
+fn oath_hotp_only_advances_manually() {
+    let mut card = OathCard::new(FakeCard::new());
+    let clock = FixedClock::new(1_000);
+    let mut ws = OathWorkspace::default();
+    ws.connect(&mut card).unwrap();
+
+    ws.name = "hotp".into();
+    ws.secret.set(SECRET_B32);
+    ws.kind = OathKind::Hotp;
+    ws.add(&mut card).unwrap();
+    ws.selected = Some("hotp".into());
+    ws.generate_selected(&mut card, 0).unwrap();
+    assert_eq!(card.card().counter_of("hotp"), Some(1));
+
+    ws.tick(&mut card, &clock);
+    assert_eq!(
+        card.card().counter_of("hotp"),
+        Some(1),
+        "tick 不得推进 HOTP"
+    );
+
+    ws.advance_hotp(&mut card, 0).unwrap();
+    assert_eq!(card.card().counter_of("hotp"), Some(2));
+}
+
+#[test]
+fn oath_access_code_unlock_and_reset() {
+    let mut card = OathCard::new(FakeCard::with_access_code("s3cret"));
+    let mut ws = OathWorkspace::default();
+    ws.connect(&mut card).unwrap();
+    assert!(ws.credentials.is_empty());
+
+    ws.access_code.set("wrong");
+    assert!(ws.unlock(&mut card).is_err());
+
+    ws.access_code.set("s3cret");
+    ws.unlock(&mut card).unwrap();
+    assert!(ws.access_code.is_empty());
+    assert!(!ws.status.contains("s3cret"));
+
+    ws.name = "x".into();
+    ws.secret.set(SECRET_B32);
+    ws.kind = OathKind::Totp;
+    ws.add(&mut card).unwrap();
+    assert_eq!(card.card().credential_count(), 1);
+
+    ws.request_reset();
+    assert!(!ws.handle_confirm(&mut card));
+    *ws.confirm.input_mut() = "RESET".into();
+    assert!(ws.handle_confirm(&mut card));
+    assert_eq!(card.card().credential_count(), 0);
+}
+
+#[test]
+fn oath_code_debug_hides_otp() {
+    let mut card = OathCard::new(FakeCard::new().with_time(59));
+    let mut ws = OathWorkspace::default();
+    ws.connect(&mut card).unwrap();
+    ws.name = "rfc".into();
+    ws.secret.set(SECRET_B32);
+    ws.kind = OathKind::Totp;
+    ws.add(&mut card).unwrap();
+    ws.selected = Some("rfc".into());
+    ws.generate_selected(&mut card, 59).unwrap();
+    let code = ws.code.as_ref().unwrap().display_code().to_owned();
+    let debug = format!("{:?}", ws.code);
+    assert!(!debug.contains(&code));
+    assert!(debug.contains("已隐藏"));
+}
+
+#[test]
+fn oath_rename_and_delete_paths() {
+    let mut card = OathCard::new(FakeCard::new());
+    let mut ws = OathWorkspace::default();
+    ws.connect(&mut card).unwrap();
+    for name in ["a", "b"] {
+        ws.name = name.into();
+        ws.secret.set(SECRET_B32);
+        ws.kind = OathKind::Totp;
+        ws.add(&mut card).unwrap();
+    }
+    assert_eq!(card.card().credential_count(), 2);
+
+    ws.rename_from = "a".into();
+    ws.rename_to = "c".into();
+    ws.rename(&mut card).unwrap();
+    assert!(ws.credentials.iter().any(|c| c.name == "c"));
+
+    ws.request_delete("c");
+    assert!(!ws.handle_confirm(&mut card));
+    *ws.confirm.input_mut() = "DELETE".into();
+    assert!(ws.handle_confirm(&mut card));
+    assert!(!ws.credentials.iter().any(|c| c.name == "c"));
+    assert_eq!(card.card().credential_count(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// PHY
+// ---------------------------------------------------------------------------
+
+#[test]
+fn phy_read_apply_preset_and_bootsel() {
+    let mut tlv = PhyTlv::new();
+    tlv.set(TAG_LED_BRIGHTNESS, vec![15]);
+    let mut backend = FakePhyBackend::new(tlv);
+    let mut ws = PhyWorkspace::default();
+
+    ws.read(&mut backend).unwrap();
+    assert_eq!(ws.brightness, "15");
+
+    ws.brightness = "3".into();
+    ws.apply(&mut backend).unwrap();
+    assert_eq!(backend.writes().len(), 1);
+    assert_eq!(backend.reboots(), 1);
+
+    ws.dry_run = true;
+    ws.brightness = "7".into();
+    ws.apply(&mut backend).unwrap();
+    assert_eq!(backend.writes().len(), 1, "dry-run 不得写设备");
+
+    ws.dry_run = false;
+    ws.preset_zero(&mut backend).unwrap();
+    assert_eq!(backend.writes().len(), 2);
+
+    ws.request_bootsel();
+    assert!(!ws.handle_confirm(&mut backend));
+    assert_eq!(backend.bootsel_calls(), 0);
+    *ws.confirm.input_mut() = "BOOTSEL".into();
+    assert!(ws.handle_confirm(&mut backend));
+    assert_eq!(backend.bootsel_calls(), 1);
+    assert!(ws.status.contains("RPI-RP2") || ws.status.contains("BOOTSEL"));
+}
+
+// ---------------------------------------------------------------------------
+// 备份 / 恢复 / 刷机
+// ---------------------------------------------------------------------------
+
+#[test]
+fn backup_wizard_requires_text_waits_for_bootsel_and_exports() {
+    let dir = temp_dir("backup");
+    let image = base_image(PIN);
+    let mut ws = BackupWorkspace {
+        output_path: dir.join("backup.uf2").display().to_string(),
+        wait: zero_wait(5),
+        ..BackupWorkspace::default()
+    };
+
+    let runner = FakePicotool::new(image.clone()).with_probe_failures(1);
+    let calls = runner.calls_handle();
+    ws.request();
+    assert!(ws.start_inline(runner).is_err(), "错误确认文本必须被拒绝");
+    assert!(calls.lock().unwrap().is_empty());
+
+    let runner = FakePicotool::new(image.clone()).with_probe_failures(1);
+    let calls = runner.calls_handle();
+    ws.request();
+    *ws.confirm.input_mut() = "BACKUP".into();
+    ws.start_inline(runner).unwrap();
+    ws.poll();
+
+    assert_eq!(ws.step, WizardStep::Done);
+    assert!(ws.artifacts.is_some());
+    assert!(
+        ws.bootsel_hint.is_some(),
+        "首次探测失败时应显示 BOOTSEL 提示"
+    );
+    assert!(dir.join("backup.bin").is_file());
+    assert!(dir.join("backup.uf2").is_file());
+    assert!(dir.join("backup.sha256").is_file());
+    assert!(calls.lock().unwrap().iter().any(|c| c.starts_with("dump ")));
+}
+
+#[test]
+fn backup_restore_requires_restore_text() {
+    let dir = temp_dir("restore");
+    let image_path = dir.join("backup.bin");
+    std::fs::write(&image_path, base_image(PIN)).unwrap();
+
+    let mut ws = BackupWorkspace {
+        mode: BackupMode::Restore,
+        input_path: image_path.display().to_string(),
+        wait: zero_wait(2),
+        ..BackupWorkspace::default()
+    };
+
+    let runner = FakePicotool::new(Vec::new());
+    let calls = runner.calls_handle();
+    ws.request();
+    *ws.confirm.input_mut() = "BACKUP".into();
+    assert!(ws.start_inline(runner).is_err(), "恢复不能用 BACKUP 文本");
+    assert!(calls.lock().unwrap().is_empty());
+
+    let runner = FakePicotool::new(Vec::new());
+    let calls = runner.calls_handle();
+    ws.request();
+    *ws.confirm.input_mut() = "RESTORE".into();
+    ws.start_inline(runner).unwrap();
+    ws.poll();
+    assert_eq!(ws.step, WizardStep::Done);
+    assert!(calls.lock().unwrap().iter().any(|c| c.starts_with("load ")));
+}
+
+#[test]
+fn backup_confirmation_texts_are_distinct() {
+    assert_eq!(BackupMode::Backup.confirm_kind().required_text(), "BACKUP");
+    assert_eq!(
+        BackupMode::Restore.confirm_kind().required_text(),
+        "RESTORE"
+    );
+    assert_eq!(
+        BackupMode::FlashFirmware.confirm_kind().required_text(),
+        "FLASH"
+    );
+}
+
+#[test]
+fn backup_phase_switches_to_running_after_bootsel_detection() {
+    let mut ws = BackupWorkspace {
+        step: WizardStep::WaitingBootsel,
+        ..BackupWorkspace::default()
+    };
+    ws.handle_update(TaskUpdate::Message {
+        level: NotifyLevel::Info,
+        message: "已检测到 BOOTSEL 设备，开始导出备份…".into(),
+    });
+    assert_eq!(ws.step, WizardStep::Running);
+    assert!(ws.bootsel_hint.is_some());
+
+    ws.step = WizardStep::WaitingBootsel;
+    ws.handle_update(TaskUpdate::Progress {
+        label: "执行中".into(),
+        fraction: Some(0.5),
+    });
+    assert_eq!(ws.step, WizardStep::Running);
+}
+
+#[test]
+fn backup_flash_firmware_end_to_end() {
+    let dir = temp_dir("flash");
+    let firmware = dir.join("firmware.uf2");
+    std::fs::write(&firmware, b"fake-uf2").unwrap();
+
+    let runner = FakePicotool::new(Vec::new());
+    let mut ws = BackupWorkspace {
+        mode: BackupMode::FlashFirmware,
+        firmware_path: firmware.display().to_string(),
+        wait: zero_wait(2),
+        ..BackupWorkspace::default()
+    };
+    ws.request();
+    assert!(ws.start_inline(runner).is_err(), "空确认文本必须被拒绝");
+
+    let runner = FakePicotool::new(Vec::new());
+    let calls = runner.calls_handle();
+    ws.request();
+    *ws.confirm.input_mut() = "FLASH".into();
+    ws.start_inline(runner).unwrap();
+    ws.poll();
+    assert_eq!(ws.step, WizardStep::Done);
+    assert!(calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|call| call.starts_with("flash ")));
+}
+
+// ---------------------------------------------------------------------------
+// 离线工具 / 审计
+// ---------------------------------------------------------------------------
+
+#[test]
+fn offline_structure_and_extract_do_not_leak_pin() {
+    let image = base_image(PIN);
+    let mut ws = OfflineWorkspace::default();
+    ws.load_structure_bytes(&image).unwrap();
+    let structure = ws.structure.as_ref().unwrap();
+    assert!(structure.pin_present);
+    assert_eq!(structure.pin_retries, Some(5));
+    assert!(structure.keydev_format.is_some());
+    assert_eq!(structure.uid.as_deref(), Some("0102030405060708"));
+
+    ws.pin.set("000000");
+    let error = ws.extract_bytes(&image).unwrap_err();
+    assert!(!error.contains("000000"));
+
+    ws.pin.set(PIN);
+    let error = ws.extract_bytes(&image).unwrap_err();
+    assert!(error.contains("未发现可导出的凭据"));
+    assert!(!ws.status.contains(PIN));
+}
+
+#[test]
+fn offline_audit_requires_confirmation_and_hides_result() {
+    let image = base_image(PIN);
+    let mut ws = OfflineWorkspace {
+        audit_start: "123454".into(),
+        audit_end: "123458".into(),
+        audit_threads: 1,
+        ..OfflineWorkspace::default()
+    };
+
+    assert!(ws.start_audit_inline(image.clone()).is_err());
+    assert!(ws.audit.is_none());
+
+    ws.request_audit();
+    *ws.confirm.input_mut() = "AUDIT".into();
+    ws.start_audit_inline(image).unwrap();
+    ws.poll();
+
+    let outcome = ws.audit.as_ref().expect("审计应完成");
+    assert_eq!(outcome.found.as_ref().unwrap().value(), PIN);
+    assert!(!format!("{outcome:?}").contains(PIN));
+    assert!(!ws.status.contains(PIN));
+
+    let display: Zeroizing<String> = ws.audit_found_display().expect("应有候选 PIN");
+    assert_eq!(display.as_str(), "••••••");
+    ws.audit_visible = true;
+    let display: Zeroizing<String> = ws.audit_found_display().expect("应有候选 PIN");
+    assert_eq!(display.as_str(), PIN);
+    // 结束后进度与总量必须清空，下一帧不得再出现 100% 进度条。
+    assert!(ws.audit_total.is_none());
+    assert!(ws.progress.is_none());
+    ws.poll();
+    assert!(ws.progress.is_none(), "结束后不得再次生成进度条");
+}
+
+#[test]
+fn offline_migration_builds_patched_backup_without_writing_device() {
+    let dir = temp_dir("migrate");
+    let target_path = dir.join("target.bin");
+    std::fs::write(&target_path, base_image(PIN)).unwrap();
+
+    let source = ExtractDocument {
+        oath_accounts: vec![OathAccountJson {
+            name: "alice@example.com".into(),
+            account_type: "TOTP".into(),
+            algorithm: "SHA1".into(),
+            digits: 6,
+            secret_base32: Some("JBSWY3DPEHPK3PXP".into()),
+            ..OathAccountJson::default()
+        }],
+        ..ExtractDocument::default()
+    };
+    let source_path = dir.join("source.json");
+    source.write_secure(&source_path).unwrap();
+
+    let mut ws = OfflineWorkspace {
+        source_json_path: source_path.display().to_string(),
+        target_backup_path: target_path.display().to_string(),
+        migration_output_dir: dir.join("out").display().to_string(),
+        ..OfflineWorkspace::default()
+    };
+    ws.target_pin.set(PIN);
+    ws.migrate().unwrap();
+
+    let patched_path = dir.join("out/patched.bin");
+    assert!(patched_path.is_file());
+    assert!(dir.join("out/patched.uf2").is_file());
+    let patched = std::fs::read(&patched_path).unwrap();
+    let bundle = extract_credentials(&patched, PIN.as_bytes(), None).unwrap();
+    assert_eq!(bundle.oath().len(), 1);
+    assert_eq!(bundle.oath()[0].name, "alice@example.com");
+    assert!(ws.target_pin.is_empty());
+    assert!(!ws.status.contains(PIN));
+}
+
+#[test]
+fn offline_migration_validates_inputs() {
+    let mut ws = OfflineWorkspace::default();
+    assert!(ws.migrate().is_err());
+    ws.source_json_path = "/nonexistent/source.json".into();
+    assert!(ws.migrate().is_err());
+    ws.target_backup_path = "/nonexistent/target.bin".into();
+    assert!(ws.migrate().is_err());
+    ws.target_pin.set(PIN);
+    assert!(ws.migrate().is_err());
+}
+
+#[test]
+fn extract_view_keeps_only_metadata() {
+    let bundle = ExtractedBundle {
+        document: ExtractDocument {
+            resident_credentials: vec![CredentialJson {
+                slot: 3,
+                rp_id: "example.com".into(),
+                user_name: "alice".into(),
+                alg_name: Some("ES256".into()),
+                credential_id_hex: "deadbeefcafe".into(),
+                private_key_hex: Some("super-secret-private".into()),
+                hmac_secret_key_hex: Some("hmac-secret-value".into()),
+                ..CredentialJson::default()
+            }],
+            oath_accounts: vec![OathAccountJson {
+                name: "a@b".into(),
+                account_type: "TOTP".into(),
+                algorithm: "SHA1".into(),
+                digits: 6,
+                secret_base32: Some("JBSWY3DP".into()),
+                ..OathAccountJson::default()
+            }],
+            ..ExtractDocument::default()
+        },
+    };
+    let view = ExtractView::from_bundle(&bundle);
+    assert_eq!(view.resident.len(), 1);
+    let resident = view.resident.join(" ");
+    assert!(resident.contains("example.com"));
+    assert!(resident.contains("deadbeefcafe"));
+    assert!(!resident.contains("super-secret-private"));
+    assert!(!resident.contains("hmac-secret-value"));
+    assert_eq!(view.oath.len(), 1);
+    assert!(!view.oath.join(" ").contains("JBSWY3DP"));
+}
+
+#[test]
+fn offline_uid_override_parsing() {
+    let mut ws = OfflineWorkspace::default();
+    assert_eq!(ws.parse_uid().unwrap(), None);
+    ws.uid_override = "0102030405060708".into();
+    assert_eq!(ws.parse_uid().unwrap(), Some(TEST_UID));
+    ws.uid_override = "zz".into();
+    assert!(ws.parse_uid().is_err());
+    ws.uid_override = "0102".into();
+    assert!(ws.parse_uid().is_err());
+}
+
+#[test]
+fn backup_workspace_default_output_is_editable_path() {
+    let ws = BackupWorkspace::default();
+    // 下载目录存在与否取决于环境；无论是否探测到，路径都必须可由用户编辑。
+    assert!(!ws.path_text().contains('\0'));
+    assert_eq!(ws.wait.poll_interval, Duration::from_millis(500));
+}

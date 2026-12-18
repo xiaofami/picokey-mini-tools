@@ -1,0 +1,16 @@
+[package]
+name = "core-phy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+hex.workspace = true
+pcsc = { workspace = true, optional = true }
+
+[features]
+default = []
+# 真实 rescue CCID/PCSC 后端；需要 libpcsclite 头文件，默认关闭。
+device-pcsc = ["dep:pcsc"]

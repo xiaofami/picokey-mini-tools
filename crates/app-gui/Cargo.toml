@@ -1,0 +1,26 @@
+[package]
+name = "app-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "picokey-gui"
+path = "src/main.rs"
+
+[dependencies]
+eframe.workspace = true
+egui.workspace = true
+# 备份输出路径的默认目录（下载目录）；不使用任何持久化配置保存敏感值。
+directories.workspace = true
+thiserror.workspace = true
+# T5：工作区通过 core trait/fake 注入全部设备业务。
+core-crypto.workspace = true
+core-flash.workspace = true
+core-ctap.workspace = true
+core-oath.workspace = true
+core-phy.workspace = true
+core-backup.workspace = true
+zeroize.workspace = true
+hex.workspace = true

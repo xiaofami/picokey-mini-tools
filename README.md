@@ -4,6 +4,7 @@
 
 - **`picokey`**：基于最新 `python-fido2 2.3.0` 的 passkey/CTAP2.3 命令行管理工具（PIN、resident passkey、Authenticator Config 等）
 - **`picokey-tui`**：中文终端 `curses` 全功能管理界面，覆盖设备概览、PIN/配置/重置、Passkey、OATH/TOTP/HOTP、EF_PHY/LED、备份/恢复/刷固件与离线工具/安全审计（仅当前 Linux 桌面终端；详见 [docs/TUI.md](docs/TUI.md)）
+- **`picokey-gui`**：原生 Rust 桌面 GUI（eframe/egui，单二进制，目标机不依赖 Python/uv 运行时），提供仪表盘、PIN/配置/重置、Passkey、OATH/TOTP/HOTP、EF_PHY/LED、备份/恢复/刷固件与离线工具/安全审计等九个工作区（当前入口使用内存演示后端，真实设备后端由 core feature 隔离；详见 [docs/GUI.md](docs/GUI.md) 与 [docs/BUILD-NATIVE.md](docs/BUILD-NATIVE.md)）
 - **`picokey-phy`**：通过 CCID rescue applet 读写设备 `EF_PHY`，配置 LED 引脚/驱动、WS2812、按键确认超时
 - **`picokey-oath`**：YKOATH / TOTP / HOTP 管理工具（添加、列出、生成验证码、删除、重命名、重置、access code）
 - **`picokey-flash-extract`**：离线只读解析 RP2040 整片 Flash 备份 `.bin`，验证 PIN 后导出 Pico FIDO 8.2 的 resident passkey 与 OATH/TOTP/HOTP（支持 `--json`、`--output`、`--structure-only`）
@@ -16,6 +17,7 @@
 - **`scripts/install-picotool.sh`**：安装 picotool（预编译或源码编译）
 - **`.github/workflows/build-firmware.yml`**：GitHub Actions 自动跟随上游最新稳定 tag 编译固件并发布到 GitHub Releases
 - **`.github/workflows/tests.yml`**：GitHub Actions 离线单元测试工作流（`push` / `pull_request` / `workflow_dispatch`，Python 3.11/3.12 + `uv` + `cryptography>=41`，不依赖真实备份或设备）
+- **`.github/workflows/rust-ci.yml`**：Rust CI（Linux 上安装 PCSC/hidapi/libudev 后跑 `fmt` / `clippy` / `test --workspace` / release 构建；macOS/Windows 跑 `cargo check`）
 
 ## 快速开始
 
@@ -134,6 +136,28 @@ picokey-oath clear-code
 如果设备启用了 OATH access code，其他命令会自动提示输入（也可用环境变量 `PICOKEY_OATH_CODE` 提供）。
 TOTP 默认周期为 30 秒，可用 `picokey-oath code --period N` 指定其他周期。
 
+## 原生 Rust GUI（`picokey-gui`）
+
+`picokey-gui` 是纯 Rust 桌面管理界面（eframe/egui），编译为单个可执行文件，目标机不需要 Python / uv 运行时：
+
+```bash
+# 系统依赖：仅启用真实硬件后端时需要；默认构建不需要这些头文件
+sudo apt-get install -y libpcsclite-dev pcscd libudev-dev libhidapi-dev
+
+# 构建并安装到 ~/.cargo/bin（不安装 Python/uv）
+./scripts/install-native.sh
+
+picokey-gui          # 启动桌面 GUI（需要桌面环境）
+picokey-gui --help   # 查看帮助（无桌面环境也可用）
+```
+
+- 九个工作区：仪表盘、PIN / 配置 / 重置、Passkey、OATH / TOTP / HOTP、EF_PHY / LED、备份 / 恢复 / 刷固件、离线工具 / 安全审计、操作日志、帮助 / 关于。
+- PIN / secret / access code 只存在于内存中的隐藏输入；操作日志仅保存在内存环形缓存，写入前脱敏，不落盘。
+- 当前版本入口使用内存演示后端，不访问真实设备；真实硬件后端位于 core crate，由 `device-hid` / `device-pcsc` feature 隔离（默认关闭，需要对应系统库）。
+- 使用手册见 [docs/GUI.md](docs/GUI.md)，构建/镜像/离线 vendoring/常见错误见 [docs/BUILD-NATIVE.md](docs/BUILD-NATIVE.md)。
+
+它与 `picokey-tui` 和现有 CLI 工具并存，不替代它们，也不调用 Python。
+
 ## 编译与刷写固件
 
 ```bash
@@ -164,6 +188,15 @@ TOTP 默认周期为 30 秒，可用 `picokey-oath code --period N` 指定其他
 - 使用 `ubuntu-latest` 矩阵运行 Python 3.11 与 3.12，通过 `uv run --no-project` 临时环境安装 `cryptography>=41` 并启用 `uv` 缓存
 - 运行 `python -m unittest discover -s tests -v` 执行全部离线单元测试；测试不设置 `PICOKEY_FLASH_TEST_BIN`，因此真实备份相关用例自动跳过，不依赖真实备份、PIN 或设备
 - 若本机存在 C 编译器（`cc`/`gcc`），测试会临时编译 `tools/picokey-pin-audit.c` 并运行纯合成 fixture 用例；找不到编译器或编译失败时相关用例自动跳过（skip）。7 位合成基准仅在设置 `PICOKEY_PIN_AUDIT_BENCH=1` 时执行，默认跳过
+
+### GitHub Actions Rust CI
+
+仓库还包含 `.github/workflows/rust-ci.yml`：
+
+- 在 `push`、`pull_request` 与 Actions 页面手动触发（`workflow_dispatch`）时运行
+- Linux（`ubuntu-latest`）先安装系统库 `libpcsclite-dev pcscd libudev-dev libhidapi-dev`，再执行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 与 `cargo build --release -p app-gui`
+- macOS 与 Windows 执行 `cargo check --workspace`
+- 使用 crates.io 的 sparse 协议（`CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse`），不依赖本机 `.cargo/config.toml`，也不访问真实设备或真实备份
 
 ## 升级前备份：整片 Flash 导出/恢复
 
@@ -228,6 +261,8 @@ picokey-flash-restore patched.uf2
 - 跨设备迁移凭据（passkey / OATH）：[docs/CREDENTIAL-IMPORT.md](docs/CREDENTIAL-IMPORT.md)
 - 离线 PIN 审计与备份 PIN 强度警示：[docs/PIN-AUDIT.md](docs/PIN-AUDIT.md)
 - 终端管理界面（TUI，菜单/快捷键/安全说明/依赖排查）：[docs/TUI.md](docs/TUI.md)
+- 原生桌面 GUI（`picokey-gui`，工作区/快捷键/权限/安全说明）：[docs/GUI.md](docs/GUI.md)
+- 原生 GUI 构建与安装（Rust 工具链、国内源、离线 vendoring、系统库、feature 开关）：[docs/BUILD-NATIVE.md](docs/BUILD-NATIVE.md)
 
 ## 安全说明
 

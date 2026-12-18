@@ -1,0 +1,58 @@
+[workspace]
+members = [
+    "crates/core-crypto",
+    "crates/core-flash",
+    "crates/core-ctap",
+    "crates/core-oath",
+    "crates/core-phy",
+    "crates/core-backup",
+    "crates/app-gui",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+# 所有 crate 的版本集中在 workspace 根声明；成员通过 `xxx.workspace = true` 引用。
+# 默认 feature 不启用任何真实硬件后端（hidapi / pcsc），保证无系统头文件可测试/检查。
+[workspace.dependencies]
+# 已缓存的密码学/序列化 crate
+sha2 = "0.10"
+hmac = "0.12"
+hkdf = "0.12"
+digest = "0.10"
+aes = "0.8"
+aes-gcm = "0.10"
+cbc = "0.1"
+chacha20 = "0.10"
+chacha20poly1305 = "0.10"
+elliptic-curve = "0.13"
+p256 = "0.13"
+p384 = "0.13"
+ecdsa = "0.16"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = "1"
+thiserror = "2"
+hex = "0.4"
+base64 = "0.22"
+crc32fast = "1"
+
+# 需联网拉取的新增依赖（GUI / CBOR / 硬件 I/O / 配置路径）
+eframe = "0.38"
+egui = "0.38"
+ciborium = "0.2"
+hidapi = "2.6"
+pcsc = "2.9"
+directories = "6"
+
+# 本地 crate
+core-crypto = { path = "crates/core-crypto" }
+core-flash = { path = "crates/core-flash" }
+core-ctap = { path = "crates/core-ctap" }
+core-oath = { path = "crates/core-oath" }
+core-phy = { path = "crates/core-phy" }
+core-backup = { path = "crates/core-backup" }
