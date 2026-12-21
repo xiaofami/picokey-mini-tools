@@ -2,19 +2,22 @@
 
 `picokey-gui` 是 PicoKey 的**原生 Rust 桌面管理界面**：基于 `eframe` / `egui`，编译为单个可执行文件，不依赖 Python、uv 或任何 Python 运行时。界面按九个工作区组织，对应原先分散在 `picokey-tui`、`picokey`、`picokey-oath`、`picokey-phy` 与备份脚本里的能力，并以中文优先的方式呈现。
 
-> **当前版本限制**：应用入口启动时注入的是**内存演示后端**（侧栏会显示“演示后端：不连接真实设备”），不会访问真实 FIDO / CCID 设备，也不会写真实备份文件。真实硬件后端位于 `core` crate，由 `device-hid` / `device-pcsc` feature 隔离（默认关闭，需要系统库）。因此涉及设备的操作目前只在演示数据上演练；真实设备操作仍请使用 `picokey-tui` 或现有 CLI 脚本，直到 GUI 完成真实后端接线。详见 [BUILD-NATIVE.md](BUILD-NATIVE.md)。
+> **设备后端**：默认构建（`hardware` feature）会在启动时尝试连接真实 FIDO HID 与 PC/SC 设备。每个后端独立尝试，未检测到的后端会回退到内存演示数据，并在仪表盘显示中文原因（例如“未检测到 FIDO 设备”“未发现 PC/SC 读卡器”），不会因为某一项缺失而崩溃。使用 `--demo` 可强制全部使用内存演示后端；`--no-default-features` 构建则是纯软件版。详见 [BUILD-NATIVE.md](BUILD-NATIVE.md)。
 
 ## 启动
 
 先按 [BUILD-NATIVE.md](BUILD-NATIVE.md) 构建并安装（`scripts/install-native.sh` 或 `cargo install --path crates/app-gui`），然后：
 
 ```bash
-picokey-gui              # 启动桌面 GUI（需要桌面环境）
+picokey-gui              # 启动桌面 GUI（默认尝试连接真实设备）
+picokey-gui --demo       # 强制演示模式：只用内存 fake，不访问真实设备
 picokey-gui --help       # 查看帮助，不启动 GUI
 picokey-gui --version    # 查看版本
 ```
 
 - `--help` / `--version` 不要求显示器，可在无桌面环境（如 SSH）中使用。
+- 默认启动会尝试连接真实 FIDO HID / PC/SC 设备；某个后端不可用时只回退该项，并在仪表盘给出中文原因。
+- `--demo` 强制全部使用内存演示后端（不读设备、不写真实备份）。
 - 正常启动需要可用的桌面会话（Linux X11/Wayland、macOS 或 Windows）。
 - 窗口默认 1200×760，最小 960×640；窄窗口会自动收窄侧栏。
 
@@ -42,6 +45,17 @@ picokey-gui --version    # 查看版本
 | OATH 摘要 | OATH 应用版本、access code 保护、账户数 |
 
 按 `r` 或点击“刷新（r）”重新探测。探测源通过 `ProbeSource` 注入，测试可注入固定结果；当前入口默认使用空探测源，所以多数项目会显示“未检测到 / 未加载”的中文原因，而不是崩溃。
+
+下方还有一张**设备后端**表，显示启动时各真实后端的接线结果：
+
+| 后端 | 真实后端 | 回退时 |
+|---|---|---|
+| CTAP/HID | FIDO HID 设备（`HidTransport`） | 内存 `FakeDevice` + 中文原因 |
+| OATH/PCSC | OATH applet（`PcscCard`） | 内存 `FakeCard` + 中文原因 |
+| EF_PHY/PCSC | rescue CCID applet（`RescueCcidBackend`） | 内存 `FakePhyBackend` + 中文原因 |
+| picotool | 本机 `picotool` 进程（运行期检测） | 演示实现（不执行外部命令） |
+
+侧栏会显示“硬件后端：N / M 项已连接”，或在 `--demo` 时显示“演示后端：不连接真实设备”。
 
 ### PIN / 配置 / 重置
 
@@ -91,7 +105,7 @@ PIN 只存在于内存中的隐藏输入，操作完成后立即清零。
 4. 长操作在后台线程执行，界面显示进度与阶段（等待 BOOTSEL / 执行中 / 完成 / 失败），不阻塞 UI。
 5. 导出成功会显示镜像大小与 `.bin` / `.uf2` / `.sha256` 的路径及 SHA-256 摘要。
 
-> 演示后端下这些会写真实文件的操作被禁用，界面会明确提示；不会触碰真实设备或备份。
+> 演示后端（`--demo` 或 `--no-default-features` 构建）下这些会写真实文件的操作被禁用，界面会明确提示；默认硬件构建下可使用真实 `picotool`。
 
 ### 离线工具 / 安全审计
 
@@ -174,7 +188,7 @@ GUI 本身以当前用户运行，不要求 root。启用真实后端时需要�
 - **并存而非替代**：`picokey-tui`（终端界面）与各 CLI 脚本继续可用，详见 [TUI.md](TUI.md)。
 - **不调用 Python**：GUI 的设备协议、离线解析、提取、迁移与审计均由 Rust core crate 实现；唯一的可选外部二进制是 `picotool`（BOOTSEL 备份/恢复/刷机）。
 - **数据格式一致**：读写现有 `.bin` / `.uf2` / `.sha256` 备份与 `picokey-flash-extract/1` JSON schema，保持与 Python 工具兼容的语义。
-- **迁移建议**：当前版本 GUI 的真实设备后端尚未接线，日常设备操作继续使用 TUI/CLI；离线解析与审计可直接用 GUI 的离线工作区。
+- **迁移建议**：默认构建已接线真实设备后端，可直接在 GUI 中操作；如果某个后端不可用，仪表盘会给出原因，也可以继续使用 TUI/CLI。离线解析与审计不依赖设备，可直接用 GUI 的离线工作区。
 
 ## 故障排查
 

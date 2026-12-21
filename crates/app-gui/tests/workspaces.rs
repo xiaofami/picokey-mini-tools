@@ -716,3 +716,29 @@ fn backup_workspace_default_output_is_editable_path() {
     assert!(!ws.path_text().contains('\0'));
     assert_eq!(ws.wait.poll_interval, Duration::from_millis(500));
 }
+
+// ---------------------------------------------------------------------------
+// 后端接线与降级
+// ---------------------------------------------------------------------------
+
+#[test]
+fn demo_backends_are_all_fake_with_chinese_reasons() {
+    let deps = app_gui::workspaces::WorkspaceDeps::demo();
+    assert!(deps.demo);
+    let rows = deps.backend_rows();
+    assert!(!rows.is_empty(), "后端状态列表不能为空");
+    for (name, status) in rows {
+        assert!(!name.is_empty());
+        assert!(!status.is_ok(), "演示后端不得显示为正常：{name}");
+        assert!(!status.message().is_empty(), "回退原因不能为空：{name}");
+    }
+}
+
+#[cfg(not(feature = "hardware"))]
+#[test]
+fn hardware_without_feature_falls_back_to_demo() {
+    // 未启用 hardware feature：必须完全回退，绝不访问真实设备。
+    let deps = app_gui::workspaces::WorkspaceDeps::hardware();
+    assert!(deps.demo);
+    assert!(deps.backends.iter().all(|backend| !backend.real));
+}

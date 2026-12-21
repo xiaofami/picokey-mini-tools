@@ -601,6 +601,7 @@ fn cose_key_value(key: &CoseKey) -> Value {
 
 /// PIN 协议派生出的会话密钥（Drop 时清零）。
 struct PinKeys {
+    protocol: u32,
     aes_key: Zeroizing<[u8; 32]>,
     hmac_key: Zeroizing<[u8; 32]>,
     key_agreement: CoseKey,
@@ -656,7 +657,65 @@ fn aes256_cbc_encrypt(key: &[u8; 32], iv: &[u8; 16], data: &[u8]) -> Result<Vec<
     Ok(out.to_vec())
 }
 
-fn derive_pin_keys(device_key: &CoseKey) -> Result<PinKeys> {
+fn aes256_cbc_decrypt(key: &[u8; 32], iv: &[u8; 16], data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    use aes::cipher::BlockDecryptMut;
+    if data.is_empty() || !data.len().is_multiple_of(16) {
+        return Err(CtapError::InvalidLength(
+            "AES-CBC 密文长度必须是 16 的整数倍",
+        ));
+    }
+    type Dec = cbc::Decryptor<aes::Aes256>;
+    let mut buf = Zeroizing::new(data.to_vec());
+    let out = Dec::new(key.into(), iv.into())
+        .decrypt_padded_mut::<NoPadding>(&mut buf)
+        .map_err(|_| CtapError::InvalidLength("AES-CBC 解密失败"))?;
+    Ok(Zeroizing::new(out.to_vec()))
+}
+
+impl PinKeys {
+    /// 按 pinUvAuthProtocol 加密。
+    ///
+    /// - v1：全零 IV、无填充；
+    /// - v2：随机 16 字节 IV 前置在密文前（CTAP2.1 §6.5.7）。
+    fn encrypt(&self, data: &[u8]) -> Result<Vec<u8>> {
+        if self.protocol == 2 {
+            let mut iv = [0u8; 16];
+            getrandom::getrandom(&mut iv)
+                .map_err(|e| CtapError::Transport(format!("无法获取系统随机数: {e}")))?;
+            let mut out = iv.to_vec();
+            out.extend_from_slice(&aes256_cbc_encrypt(&self.aes_key, &iv, data)?);
+            Ok(out)
+        } else {
+            aes256_cbc_encrypt(&self.aes_key, &[0u8; 16], data)
+        }
+    }
+
+    /// 按 pinUvAuthProtocol 解密（v2 先取出前置 IV）。
+    fn decrypt(&self, data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        if self.protocol == 2 {
+            if data.len() < 32 {
+                return Err(CtapError::InvalidLength(
+                    "PIN 协议 2 的密文至少为 32 字节（16 字节 IV + 密文）",
+                ));
+            }
+            let (iv, ciphertext) = data.split_at(16);
+            aes256_cbc_decrypt(
+                &self.aes_key,
+                iv.try_into().expect("16 字节 IV"),
+                ciphertext,
+            )
+        } else {
+            aes256_cbc_decrypt(&self.aes_key, &[0u8; 16], data)
+        }
+    }
+
+    /// pinUvAuthParam：v1 取 HMAC 前 16 字节，v2 用完整 32 字节。
+    fn authenticate(&self, message: &[u8]) -> Vec<u8> {
+        pin_auth(&self.hmac_key[..], message, self.protocol)
+    }
+}
+
+fn derive_pin_keys(device_key: &CoseKey, protocol: u32) -> Result<PinKeys> {
     use p256::elliptic_curve::sec1::ToEncodedPoint;
     let secret_bytes = Zeroizing::new(random_32()?);
     let secret = p256::SecretKey::from_slice(&secret_bytes[..])
@@ -683,6 +742,7 @@ fn derive_pin_keys(device_key: &CoseKey) -> Result<PinKeys> {
         .y
         .copy_from_slice(encoded.y().ok_or(CtapError::Cbor("公钥缺少 y".into()))?);
     Ok(PinKeys {
+        protocol,
         aes_key,
         hmac_key,
         key_agreement,
@@ -692,9 +752,7 @@ fn derive_pin_keys(device_key: &CoseKey) -> Result<PinKeys> {
 fn pin_hash_enc(pin: &str, keys: &PinKeys) -> Result<Vec<u8>> {
     let digest = sha256(pin.as_bytes());
     let hash = Zeroizing::new(digest[..16].to_vec());
-    let mut block = Zeroizing::new([0u8; 16]);
-    block.copy_from_slice(&hash);
-    aes256_cbc_encrypt(&keys.aes_key, &[0u8; 16], &block[..])
+    keys.encrypt(&hash)
 }
 
 fn new_pin_enc(pin: &str, keys: &PinKeys) -> Result<Vec<u8>> {
@@ -704,14 +762,14 @@ fn new_pin_enc(pin: &str, keys: &PinKeys) -> Result<Vec<u8>> {
         return Err(CtapError::PinLength { min: 4, max: 63 });
     }
     block[..pin_bytes.len()].copy_from_slice(pin_bytes);
-    aes256_cbc_encrypt(&keys.aes_key, &[0u8; 16], &block[..])
+    keys.encrypt(&block[..])
 }
 
-fn pin_auth(hmac_key: &[u8], msg: &[u8]) -> [u8; 16] {
+/// pinUvAuthParam：v1 取 HMAC-SHA-256 的前 16 字节，v2 用完整 32 字节。
+fn pin_auth(hmac_key: &[u8], msg: &[u8], protocol: u32) -> Vec<u8> {
     let full = hmac_sha256(hmac_key, msg);
-    let mut out = [0u8; 16];
-    out.copy_from_slice(&full[..16]);
-    out
+    let len = if protocol == 2 { 32 } else { 16 };
+    full[..len].to_vec()
 }
 
 /// CTAP2 高层客户端，在任意 [`Transport`] 上实现 [`Device`]。
@@ -786,9 +844,10 @@ impl<T: Transport> Ctap2Client<T> {
 
     fn get_key_agreement(&mut self) -> Result<CoseKey> {
         let protocol = self.protocol()?;
+        // CTAP2.1 §6.5.5：clientPin 请求里 key 1 = pinUvAuthProtocol，key 2 = subCommand。
         let request = cbor_map(vec![
-            (1, unsigned(client_pin::GET_KEY_AGREEMENT)),
-            (2, unsigned(protocol as u64)),
+            (1, unsigned(protocol as u64)),
+            (2, unsigned(client_pin::GET_KEY_AGREEMENT)),
         ]);
         let response = self.call(CMD_CLIENT_PIN, &request)?;
         let key = map_get(&response, 1)
@@ -797,8 +856,9 @@ impl<T: Transport> Ctap2Client<T> {
     }
 
     fn pin_keys(&mut self) -> Result<PinKeys> {
+        let protocol = self.protocol()?;
         let device_key = self.get_key_agreement()?;
-        derive_pin_keys(&device_key)
+        derive_pin_keys(&device_key, protocol)
     }
 
     /// 获取 pin token（CTAP2.1 优先 getPinUvAuthTokenUsingPinWithPermissions）。
@@ -818,9 +878,11 @@ impl<T: Transport> Ctap2Client<T> {
         } else {
             client_pin::GET_PIN_TOKEN
         };
+        // 规范键位：1=pinUvAuthProtocol，2=subCommand，3=keyAgreement，
+        // 6=pinHashEnc，9=permissions（getPinUvAuthTokenUsingPinWithPermissions）。
         let mut request = vec![
-            (1, unsigned(sub_command)),
-            (2, unsigned(protocol as u64)),
+            (1, unsigned(protocol as u64)),
+            (2, unsigned(sub_command)),
             (3, cose_key_value(&keys.key_agreement)),
             (6, bytes(&hash_enc)),
         ];
@@ -828,13 +890,15 @@ impl<T: Transport> Ctap2Client<T> {
             request.push((9, unsigned(permissions as u64)));
         }
         let response = self.call(CMD_CLIENT_PIN, &cbor_map(request))?;
-        let token_bytes = map_get_bytes(&response, 2)
+        let token_enc = map_get_bytes(&response, 2)
             .ok_or_else(|| CtapError::Cbor("getPinToken 响应缺少 token".into()))?;
-        if token_bytes.len() != 32 {
+        // 响应里的 token 是加密的，必须用会话密钥解密（v2 还带前置 IV）。
+        let token_plain = keys.decrypt(token_enc)?;
+        if token_plain.len() != 32 {
             return Err(CtapError::Cbor("PIN token 长度无效".into()));
         }
         let mut token = Zeroizing::new([0u8; 32]);
-        token.copy_from_slice(token_bytes);
+        token.copy_from_slice(&token_plain);
         Ok(token)
     }
 }
@@ -910,7 +974,7 @@ fn cred_mgmt_request(
     params: Option<Value>,
     token: &[u8; 32],
     protocol: u32,
-) -> (Value, [u8; 16]) {
+) -> (Value, Vec<u8>) {
     // pinUvAuthParam 的消息 = subCommand || subCommandParams 的 CBOR 字节。
     let mut msg = vec![sub_command as u8];
     let mut request = vec![(1, unsigned(sub_command))];
@@ -921,7 +985,7 @@ fn cred_mgmt_request(
         request.push((2, params.clone()));
     }
     request.push((3, unsigned(protocol as u64)));
-    let auth = pin_auth(&token[..], &msg);
+    let auth = pin_auth(&token[..], &msg, protocol);
     request.push((4, bytes(&auth)));
     (cbor_map(request), auth)
 }
@@ -935,7 +999,7 @@ fn config_request(
     params: Option<Value>,
     token: &[u8; 32],
     protocol: u32,
-) -> (Value, [u8; 16]) {
+) -> (Value, Vec<u8>) {
     let mut msg = vec![0xFFu8; 32];
     msg.push(CMD_CONFIG);
     msg.push(sub_command as u8);
@@ -947,7 +1011,7 @@ fn config_request(
         request.push((2, params.clone()));
     }
     request.push((3, unsigned(protocol as u64)));
-    let auth = pin_auth(&token[..], &msg);
+    let auth = pin_auth(&token[..], &msg, protocol);
     request.push((4, bytes(&auth)));
     (cbor_map(request), auth)
 }
@@ -963,15 +1027,21 @@ impl<T: Transport> Device for Ctap2Client<T> {
 
     fn pin_retries(&mut self) -> Result<PinRetries> {
         let protocol = self.protocol()?;
+        // 请求：1=pinUvAuthProtocol，2=subCommand；
+        // 响应：3=pinRetries，4=powerCycleState（与 python-fido2 ClientPin.RESULT 一致）。
         let request = cbor_map(vec![
-            (1, unsigned(client_pin::GET_RETRIES)),
-            (2, unsigned(protocol as u64)),
+            (1, unsigned(protocol as u64)),
+            (2, unsigned(client_pin::GET_RETRIES)),
         ]);
         let response = self.call(CMD_CLIENT_PIN, &request)?;
         let retries = map_get_uint(&response, 3)
             .and_then(|v| u8::try_from(v).ok())
             .ok_or_else(|| CtapError::Cbor("getPinRetries 响应缺少 pinRetries".into()))?;
-        let power_cycle_state = map_get_uint(&response, 4).and_then(|v| u8::try_from(v).ok());
+        // CTAP2.1 规范与本机真机固件把 powerCycleState 编码为 CBOR 布尔值；
+        // 兼容老固件的 uint 编码（0=false，非 0=true）。
+        let power_cycle_state = map_get_bool(&response, 4)
+            .map(u8::from)
+            .or_else(|| map_get_uint(&response, 4).map(|v| u8::from(v != 0)));
         Ok(PinRetries {
             retries,
             power_cycle_state,
@@ -991,10 +1061,10 @@ impl<T: Transport> Device for Ctap2Client<T> {
         let protocol = info.pin_uv_auth_protocol()?;
         let keys = self.pin_keys()?;
         let new_pin_enc = new_pin_enc(pin, &keys)?;
-        let auth = pin_auth(&keys.hmac_key[..], &new_pin_enc[..16]);
+        let auth = keys.authenticate(&new_pin_enc);
         let request = cbor_map(vec![
-            (1, unsigned(client_pin::SET_PIN)),
-            (2, unsigned(protocol as u64)),
+            (1, unsigned(protocol as u64)),
+            (2, unsigned(client_pin::SET_PIN)),
             (3, cose_key_value(&keys.key_agreement)),
             (4, bytes(&auth)),
             (5, bytes(&new_pin_enc)),
@@ -1020,11 +1090,13 @@ impl<T: Transport> Device for Ctap2Client<T> {
         let protocol = info.pin_uv_auth_protocol()?;
         let keys = self.pin_keys()?;
         let new_pin_enc = new_pin_enc(new_pin, &keys)?;
-        let auth = pin_auth(&keys.hmac_key[..], &new_pin_enc[..16]);
         let hash_enc = pin_hash_enc(old_pin, &keys)?;
+        let mut auth_msg = new_pin_enc.clone();
+        auth_msg.extend_from_slice(&hash_enc);
+        let auth = keys.authenticate(&auth_msg);
         let request = cbor_map(vec![
-            (1, unsigned(client_pin::CHANGE_PIN)),
-            (2, unsigned(protocol as u64)),
+            (1, unsigned(protocol as u64)),
+            (2, unsigned(client_pin::CHANGE_PIN)),
             (3, cose_key_value(&keys.key_agreement)),
             (4, bytes(&auth)),
             (5, bytes(&new_pin_enc)),
@@ -1828,34 +1900,54 @@ mod tests {
         Value::Text(value.to_string())
     }
 
-    fn encrypt_cbc(key: &[u8; 32], data: &[u8]) -> Vec<u8> {
+    /// 对齐真机固件的 `cbor_encode_boolean`：布尔值按 CBOR bool 编码。
+    fn cbor_encode_boolean(value: bool) -> Value {
+        Value::Bool(value)
+    }
+
+    fn encrypt_cbc(key: &[u8; 32], iv: &[u8; 16], data: &[u8]) -> Vec<u8> {
         type Enc = cbc::Encryptor<aes::Aes256>;
         let mut buf = data.to_vec();
         let len = buf.len();
-        Enc::new(key.into(), &[0u8; 16].into())
+        Enc::new(key.into(), iv.into())
             .encrypt_padded_mut::<NoPadding>(&mut buf, len)
             .unwrap()
             .to_vec()
     }
 
-    fn decrypt_cbc(key: &[u8; 32], data: &[u8]) -> Vec<u8> {
+    fn decrypt_cbc(key: &[u8; 32], iv: &[u8; 16], data: &[u8]) -> Vec<u8> {
         use aes::cipher::BlockDecryptMut;
         type Dec = cbc::Decryptor<aes::Aes256>;
         let mut buf = data.to_vec();
-        Dec::new(key.into(), &[0u8; 16].into())
+        Dec::new(key.into(), iv.into())
             .decrypt_padded_mut::<NoPadding>(&mut buf)
             .unwrap()
             .to_vec()
     }
 
-    fn pin_hash_enc(key: &[u8; 32], pin: &str) -> Vec<u8> {
-        encrypt_cbc(key, &sha256(pin.as_bytes())[..16])
+    /// 测试用固定 IV；协议 2 的密文格式是 `IV || AES-CBC(...)`。
+    const TEST_IV: [u8; 16] = [0x5A; 16];
+
+    fn encrypt_v2(key: &[u8; 32], data: &[u8]) -> Vec<u8> {
+        let mut out = TEST_IV.to_vec();
+        out.extend_from_slice(&encrypt_cbc(key, &TEST_IV, data));
+        out
+    }
+
+    fn decrypt_v2(key: &[u8; 32], data: &[u8]) -> Vec<u8> {
+        let (iv, ciphertext) = data.split_at(16);
+        decrypt_cbc(key, iv.try_into().expect("16 字节 IV"), ciphertext)
     }
 
     fn decrypt_pin(key: &[u8; 32], data: &[u8]) -> String {
-        let plain = decrypt_cbc(key, data);
+        let plain = decrypt_v2(key, data);
         let end = plain.iter().position(|&b| b == 0).unwrap_or(plain.len());
         String::from_utf8(plain[..end].to_vec()).unwrap()
+    }
+
+    /// pinUvAuthProtocol 2 的 pinUvAuthParam：完整 HMAC-SHA-256。
+    fn pin_auth_v2(key: &[u8], msg: &[u8]) -> Vec<u8> {
+        hmac_sha256(key, msg).to_vec()
     }
 
     impl ScriptedAuthenticator {
@@ -1900,10 +1992,12 @@ mod tests {
         }
 
         fn request_with_sub(&self, command: u8, sub: u64) -> &Value {
+            // clientPin 的 subCommand 在 key 2；credMgmt / config 在 key 1。
+            let key = if command == CMD_CLIENT_PIN { 2 } else { 1 };
             self.requests
                 .iter()
                 .rev()
-                .find(|(c, v)| *c == command && map_get_uint(v, 1) == Some(sub))
+                .find(|(c, v)| *c == command && map_get_uint(v, key) == Some(sub))
                 .map(|(_, v)| v)
                 .expect("没有该命令/子命令的请求")
         }
@@ -1972,12 +2066,16 @@ mod tests {
         }
 
         fn handle_client_pin(&mut self, request: &Value) -> Result<Vec<u8>> {
-            let sub = map_get_uint(request, 1).expect("ClientPIN 缺少 subCommand");
+            // 按 CTAP2.1 §6.5.5 的规范键位解析：1=pinUvAuthProtocol，2=subCommand。
+            let protocol = map_get_uint(request, 1).expect("ClientPIN 缺少 pinUvAuthProtocol");
+            assert_eq!(protocol, 2, "pinUvAuthProtocol 应为 2");
+            let sub = map_get_uint(request, 2).expect("ClientPIN 缺少 subCommand");
             match sub {
                 client_pin::GET_RETRIES => {
                     let mut retries = vec![(3, unsigned(self.retries as u64))];
                     if let Some(state) = self.power_cycle_state {
-                        retries.push((4, unsigned(state as u64)));
+                        // 真机固件用 cbor_encode_boolean 编码 powerCycleState。
+                        retries.push((4, cbor_encode_boolean(state != 0)));
                     }
                     Ok(ok_response(Some(cbor_map(retries))))
                 }
@@ -1989,10 +2087,14 @@ mod tests {
                     let (hmac_key, aes_key) = self.derive_client_keys(Self::client_key(request));
                     let auth = map_get_bytes(request, 4).expect("setPIN 缺少 pinAuth");
                     let new_pin_enc = map_get_bytes(request, 5).expect("setPIN 缺少 newPinEnc");
-                    assert_eq!(new_pin_enc.len(), 64, "newPinEnc 必须是 64 字节");
+                    assert_eq!(
+                        new_pin_enc.len(),
+                        80,
+                        "协议 2 的 newPinEnc 应为 IV + 64 字节"
+                    );
                     assert_eq!(
                         auth,
-                        &pin_auth(&hmac_key[..], &new_pin_enc[..16])[..],
+                        &pin_auth_v2(&hmac_key[..], new_pin_enc)[..],
                         "setPIN pinAuth 不正确"
                     );
                     self.pin = Some(decrypt_pin(&aes_key, new_pin_enc));
@@ -2005,22 +2107,30 @@ mod tests {
                     let auth = map_get_bytes(request, 4).expect("changePIN 缺少 pinAuth");
                     let new_pin_enc = map_get_bytes(request, 5).expect("changePIN 缺少 newPinEnc");
                     let hash_enc = map_get_bytes(request, 6).expect("changePIN 缺少 pinHashEnc");
+                    assert_eq!(
+                        new_pin_enc.len(),
+                        80,
+                        "协议 2 的 newPinEnc 应为 IV + 64 字节"
+                    );
+                    assert_eq!(hash_enc.len(), 32, "协议 2 的 pinHashEnc 应为 IV + 16 字节");
                     let Some(current) = self.pin.clone() else {
                         return Ok(vec![status::PIN_NOT_SET]);
                     };
                     if self.retries == 0 {
                         return Ok(vec![status::PIN_BLOCKED]);
                     }
-                    if hash_enc != pin_hash_enc(&aes_key, &current).as_slice() {
+                    if decrypt_v2(&aes_key, hash_enc) != sha256(current.as_bytes())[..16] {
                         self.retries = self.retries.saturating_sub(1);
                         if self.retries == 0 {
                             self.power_cycle_state = Some(1);
                         }
                         return Ok(vec![status::PIN_INVALID]);
                     }
+                    let mut msg = new_pin_enc.to_vec();
+                    msg.extend_from_slice(hash_enc);
                     assert_eq!(
                         auth,
-                        &pin_auth(&hmac_key[..], &new_pin_enc[..16])[..],
+                        &pin_auth_v2(&hmac_key[..], &msg)[..],
                         "changePIN pinAuth 不正确"
                     );
                     self.pin = Some(decrypt_pin(&aes_key, new_pin_enc));
@@ -2031,6 +2141,7 @@ mod tests {
                 client_pin::GET_PIN_TOKEN_WITH_PERMISSIONS => {
                     let (_hmac_key, aes_key) = self.derive_client_keys(Self::client_key(request));
                     let hash_enc = map_get_bytes(request, 6).expect("getPinToken 缺少 pinHashEnc");
+                    assert_eq!(hash_enc.len(), 32, "协议 2 的 pinHashEnc 应为 IV + 16 字节");
                     let permissions = map_get_uint(request, 9).expect("缺少 permissions");
                     assert!(
                         permissions & permission::AUTHENTICATOR_CFG as u64 != 0
@@ -2042,14 +2153,18 @@ mod tests {
                     if self.retries == 0 {
                         return Ok(vec![status::PIN_BLOCKED]);
                     }
-                    if hash_enc != pin_hash_enc(&aes_key, &current).as_slice() {
+                    if decrypt_v2(&aes_key, hash_enc) != sha256(current.as_bytes())[..16] {
                         self.retries = self.retries.saturating_sub(1);
                         if self.retries == 0 {
                             self.power_cycle_state = Some(1);
                         }
                         return Ok(vec![status::PIN_INVALID]);
                     }
-                    Ok(ok_response(Some(cbor_map(vec![(2, bytes(&TOKEN))]))))
+                    // token 在响应里也是加密的（协议 2：IV || AES-CBC）。
+                    Ok(ok_response(Some(cbor_map(vec![(
+                        2,
+                        bytes(&encrypt_v2(&aes_key, &TOKEN)),
+                    )]))))
                 }
                 _ => Ok(vec![status::INVALID_COMMAND]),
             }
@@ -2110,7 +2225,7 @@ mod tests {
             }
             assert_eq!(
                 auth,
-                &pin_auth(&TOKEN, &msg)[..],
+                &pin_auth_v2(&TOKEN, &msg)[..],
                 "credMgmt pinUvAuthParam 消息不正确"
             );
             match sub {
@@ -2179,7 +2294,7 @@ mod tests {
             }
             assert_eq!(
                 auth,
-                &pin_auth(&TOKEN, &msg)[..],
+                &pin_auth_v2(&TOKEN, &msg)[..],
                 "config pinUvAuthParam 消息不正确"
             );
             match sub {
@@ -2239,10 +2354,20 @@ mod tests {
         let auth = ctap.transport();
         assert_eq!(auth.pin.as_deref(), Some(TEST_PIN));
         let request = auth.request_with_sub(CMD_CLIENT_PIN, client_pin::SET_PIN);
-        assert_eq!(map_get_uint(request, 2), Some(2));
+        assert_eq!(
+            map_get_uint(request, 1),
+            Some(2),
+            "pinUvAuthProtocol 必须在 key 1"
+        );
+        assert_eq!(
+            map_get_uint(request, 2),
+            Some(client_pin::SET_PIN),
+            "subCommand 必须在 key 2"
+        );
         assert!(map_get(request, 3).is_some(), "缺少 keyAgreement");
-        assert_eq!(map_get_bytes(request, 4).unwrap().len(), 16);
-        assert_eq!(map_get_bytes(request, 5).unwrap().len(), 64);
+        assert_eq!(map_get_bytes(request, 4).unwrap().len(), 32);
+        assert_eq!(map_get_bytes(request, 5).unwrap().len(), 80);
+        assert!(map_get(request, 6).is_none(), "setPIN 不应带 pinHashEnc");
         // 设置后 getInfo 应反映 clientPin=true。
         assert!(ctap.info().unwrap().pin_set());
     }
@@ -2262,7 +2387,63 @@ mod tests {
         let request = ctap
             .transport()
             .request_with_sub(CMD_CLIENT_PIN, client_pin::CHANGE_PIN);
+        assert_eq!(
+            map_get_uint(request, 1),
+            Some(2),
+            "pinUvAuthProtocol 在 key 1"
+        );
+        assert_eq!(
+            map_get_uint(request, 2),
+            Some(client_pin::CHANGE_PIN),
+            "subCommand 在 key 2"
+        );
         assert!(map_get_bytes(request, 6).is_some(), "缺少 pinHashEnc");
+        assert_eq!(map_get_bytes(request, 6).unwrap().len(), 32);
+    }
+
+    #[test]
+    fn client_pin_requests_use_spec_key_layout() {
+        let mut ctap = client(ScriptedAuthenticator::with_pin(TEST_PIN));
+        // 覆盖 getPinRetries、getKeyAgreement 与 getPinToken（带权限）。
+        ctap.pin_retries().unwrap();
+        ctap.credential_metadata(TEST_PIN).unwrap();
+
+        let auth = ctap.transport();
+        let mut subs = Vec::new();
+        for (command, request) in &auth.requests {
+            if *command != CMD_CLIENT_PIN {
+                continue;
+            }
+            // CTAP2.1 §6.5.5：1=pinUvAuthProtocol，2=subCommand；旧代码把两者放反。
+            assert_eq!(
+                map_get_uint(request, 1),
+                Some(2),
+                "pinUvAuthProtocol 必须在 key 1: {request:?}"
+            );
+            let sub = map_get_uint(request, 2).expect("subCommand 必须在 key 2");
+            subs.push(sub);
+            if sub == client_pin::GET_PIN_TOKEN_WITH_PERMISSIONS {
+                assert!(
+                    matches!(map_get(request, 3), Some(Value::Map(_))),
+                    "keyAgreement 必须在 key 3"
+                );
+                assert_eq!(
+                    map_get_bytes(request, 6).map(|v| v.len()),
+                    Some(32),
+                    "pinHashEnc 必须在 key 6（协议 2 为 IV + 16 字节）"
+                );
+                assert_eq!(
+                    map_get_uint(request, 9),
+                    Some(permission::CREDENTIAL_MGMT as u64),
+                    "permissions 必须在 key 9"
+                );
+                // key 5 是 newPinEnc，只在 set/change PIN 时出现。
+                assert!(map_get(request, 5).is_none());
+            }
+        }
+        assert!(subs.contains(&client_pin::GET_RETRIES));
+        assert!(subs.contains(&client_pin::GET_KEY_AGREEMENT));
+        assert!(subs.contains(&client_pin::GET_PIN_TOKEN_WITH_PERMISSIONS));
     }
 
     #[test]
@@ -2294,7 +2475,43 @@ mod tests {
         let mut ctap = client(auth);
         let retries = ctap.pin_retries().unwrap();
         assert_eq!(retries.retries, 3);
+        // 真机风格响应是 Bool(true)，必须解析出 power_cycle_state。
         assert_eq!(retries.power_cycle_state, Some(1));
+    }
+
+    #[test]
+    fn pin_retries_accepts_boolean_and_uint_power_cycle_state() {
+        struct PowerCycleResponse(ScriptedAuthenticator, Value);
+        impl Transport for PowerCycleResponse {
+            fn send(&mut self, command: u8, request: &[u8]) -> Result<Vec<u8>> {
+                let value = cbor_decode(request)?;
+                if command == CMD_CLIENT_PIN
+                    && map_get_uint(&value, 2) == Some(client_pin::GET_RETRIES)
+                {
+                    return Ok(ok_response(Some(cbor_map(vec![
+                        (3, unsigned(5)),
+                        (4, self.1.clone()),
+                    ]))));
+                }
+                self.0.send(command, request)
+            }
+        }
+
+        for (encoded, expected) in [
+            (cbor_encode_boolean(true), Some(1)),
+            (cbor_encode_boolean(false), Some(0)),
+            // 兼容老固件的 uint 编码。
+            (unsigned(2), Some(1)),
+            (unsigned(0), Some(0)),
+        ] {
+            let mut ctap = Ctap2Client::new(PowerCycleResponse(
+                ScriptedAuthenticator::with_pin(TEST_PIN),
+                encoded,
+            ));
+            let retries = ctap.pin_retries().unwrap();
+            assert_eq!(retries.retries, 5);
+            assert_eq!(retries.power_cycle_state, expected);
+        }
     }
 
     #[test]
@@ -2321,7 +2538,7 @@ mod tests {
             fn send(&mut self, command: u8, request: &[u8]) -> Result<Vec<u8>> {
                 let value = cbor_decode(request)?;
                 if command == CMD_CLIENT_PIN
-                    && map_get_uint(&value, 1) == Some(client_pin::GET_PIN_TOKEN_WITH_PERMISSIONS)
+                    && map_get_uint(&value, 2) == Some(client_pin::GET_PIN_TOKEN_WITH_PERMISSIONS)
                 {
                     return Ok(ok_response(None));
                 }

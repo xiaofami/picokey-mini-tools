@@ -34,7 +34,8 @@ sudo apt-get install -y build-essential pkg-config \
 
 说明：
 
-- **默认构建不需要** `libpcsclite` / `hidapi` / `libudev` 头文件：真实硬件后端由 feature 隔离，默认关闭，测试与 GUI 构建使用 fake 后端。
+- **`app-gui` 默认启用 `hardware` feature**（真机后端），因此 Linux 上默认构建 GUI 就需要 `libpcsclite-dev`、`libudev-dev`、`libhidapi-dev`；运行期还需要 `pcscd` 与 `libccid`。
+- 只想要纯软件版（无系统库 / 无设备）时用 `--no-default-features` 构建，例如 `cargo build --release -p app-gui --no-default-features`。
 - 启用 `device-hid` 时需要 `libudev-dev` + `libhidapi-dev`（或 hidapi 的 libusb 后端）。
 - 启用 `device-pcsc` 时需要 `libpcsclite-dev`，运行期需要 `pcscd` 与 `libccid`。
 - 其他发行版请安装对应的 pcsc-lite / hidapi / udev 开发包（包名以发行版为准）。
@@ -104,12 +105,19 @@ cargo clippy --workspace --all-targets -- -D warnings
 # 单元 / 集成测试（不需要真实设备）
 cargo test --workspace
 
-# 构建 release 单二进制
+# 无系统库的机器：只测纯软件版
+cargo test --workspace --no-default-features
+cargo test -p app-gui --features hardware
+
+# 构建 release 单二进制（默认含真实硬件后端）
 cargo build --release -p app-gui
+# 纯软件版（不连接设备，--demo 效果）
+cargo build --release -p app-gui --no-default-features
 
 # 运行（需要桌面环境；--help 不需要）
 ./target/release/picokey-gui --help
 ./target/release/picokey-gui
+./target/release/picokey-gui --demo   # 强制演示模式
 ```
 
 Workspace 由七个 crate 组成：`core-crypto`、`core-flash`、`core-ctap`、`core-oath`、`core-phy`、`core-backup` 与 `app-gui`；GUI 只依赖 core crate，不依赖 Python。
@@ -140,15 +148,23 @@ picokey-gui --version
 
 ## 7. Feature 开关
 
-Workspace 默认不启用任何真实硬件后端，保证在没有系统头文件的机器上也能编译和测试：
+`app-gui` 默认启用 `hardware`，即默认构建就包含真实硬件后端：
 
 | Feature | 所属 crate | 依赖 | 用途 |
 |---|---|---|---|
+| `hardware`（默认） | `app-gui` | 下列三个 core feature | GUI 启动时接线真实 CTAP/OATH/PHY 后端 |
 | `device-hid` | `core-ctap` | `hidapi`（系统 libudev/hidapi） | 真实 CTAP2 HID 传输 |
 | `device-pcsc` | `core-oath` | `pcsc`（libpcsclite） | 真实 CCID/PC/SC OATH 卡 |
 | `device-pcsc` | `core-phy` | `pcsc`（libpcsclite） | rescue CCID 读写 EF_PHY |
 
-分别检查（需要已安装对应系统库）：
+没有系统头文件的机器（或 CI 的 macOS/Windows runner）用 `--no-default-features` 构建纯软件版：
+
+```bash
+cargo check -p app-gui --no-default-features
+cargo build --release -p app-gui --no-default-features
+```
+
+也可以分别检查 core crate（需要已安装对应系统库）：
 
 ```bash
 cargo check -p core-ctap --features device-hid
@@ -156,13 +172,13 @@ cargo check -p core-oath --features device-pcsc
 cargo check -p core-phy --features device-pcsc
 ```
 
-> 默认 GUI 入口使用内存演示后端；真实后端接线不在当前版本范围内。feature 打开只保证 core crate 的真实传输实现可编译。
+> GUI 启动时每个真实后端独立尝试：失败只回退对应项，并在仪表盘显示中文原因；`--demo` 可强制全部演示模式。
 
 ## 8. 跨平台
 
-- **Linux**：主要开发与 CI 验证平台，完整执行 fmt / clippy / test / release 构建。
-- **macOS**：CI 执行 `cargo check --workspace`；使用系统 IOKit，无需 apt 包。
-- **Windows**：CI 执行 `cargo check --workspace`；需要 MSVC 工具链。
+- **Linux**：主要开发与 CI 验证平台，完整执行 fmt / clippy / test / release 构建（含默认 `hardware` feature）。
+- **macOS**：CI 执行 `cargo check --workspace --no-default-features`（runner 无 hidapi/libpcsclite 系统库）；使用系统 IOKit。
+- **Windows**：CI 执行 `cargo check --workspace --no-default-features`；需要 MSVC 工具链。
 - 真实设备交互（CTAP/OATH/PHY/BOOTSEL）无法在 CI 中验证，必须由用户在本地手工确认；本仓库不声称已完成真实设备验证。
 
 ## 9. CI
@@ -172,7 +188,7 @@ cargo check -p core-phy --features device-pcsc
 - **Linux**：`apt-get install libpcsclite-dev pcscd libudev-dev libhidapi-dev`，然后运行
   `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、
   `cargo test --workspace`、`cargo build --release -p app-gui`。
-- **macOS / Windows**：`cargo check --workspace`。
+- **macOS / Windows**：`cargo check --workspace --no-default-features`（无硬件系统库；真实后端只在 Linux 验证）。
 
 CI 使用 `actions/checkout@v4`、`dtolnay/rust-toolchain@stable` 与 `Swatinem/rust-cache@v2`，设置
 `CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse`，不引用任何本机路径或本机 `.cargo/config.toml`。

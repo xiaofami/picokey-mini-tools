@@ -7,7 +7,7 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use hidapi::{HidApi, HidDevice, HidDeviceInfo};
+use hidapi::{DeviceInfo, HidApi, HidDevice};
 
 use crate::device::{hid, DeviceDescriptor, Transport};
 use crate::Ctap2Client;
@@ -50,7 +50,7 @@ fn hid_error(code: u8) -> CtapError {
     }
 }
 
-fn descriptor_from_info(info: &HidDeviceInfo) -> DeviceDescriptor {
+fn descriptor_from_info(info: &DeviceInfo) -> DeviceDescriptor {
     DeviceDescriptor {
         product: info.product_string().unwrap_or("Pico FIDO").to_string(),
         path: info.path().to_string_lossy().into_owned(),
@@ -59,7 +59,7 @@ fn descriptor_from_info(info: &HidDeviceInfo) -> DeviceDescriptor {
     }
 }
 
-fn is_fido(info: &HidDeviceInfo) -> bool {
+fn is_fido(info: &DeviceInfo) -> bool {
     info.usage_page() == FIDO_USAGE_PAGE && info.usage() == FIDO_USAGE
 }
 
@@ -103,8 +103,7 @@ impl HidTransport {
     pub fn open(query: Option<&str>) -> Result<Self> {
         let api =
             HidApi::new().map_err(|e| CtapError::Transport(format!("无法初始化 hidapi: {e}")))?;
-        let candidates: Vec<&HidDeviceInfo> =
-            api.device_list().filter(|info| is_fido(info)).collect();
+        let candidates: Vec<&DeviceInfo> = api.device_list().filter(|info| is_fido(info)).collect();
         if candidates.is_empty() {
             return Err(CtapError::NoDevice);
         }
@@ -240,7 +239,7 @@ impl HidTransport {
         for packet in packets {
             self.write_packet(&packet)?;
         }
-        let (cid, cmd, payload) = self.read_message(hid::BROADCAST_CID)?;
+        let (_cid, cmd, payload) = self.read_message(hid::BROADCAST_CID)?;
         if cmd != hid::CMD_INIT {
             return Err(CtapError::Transport(format!(
                 "HID INIT 响应命令错误: 0x{cmd:02X}"

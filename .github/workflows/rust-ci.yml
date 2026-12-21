@@ -67,4 +67,6 @@ jobs:
 
       - name: Cargo check (macOS / Windows)
         if: runner.os != 'Linux'
-        run: cargo check --workspace
+        # 这些 runner 没有 hidapi/libpcsclite/udev 系统库：
+        # 关闭 app-gui 的默认 hardware feature，只检查纯软件版。
+        run: cargo check --workspace --no-default-features

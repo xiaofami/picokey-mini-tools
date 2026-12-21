@@ -9,6 +9,16 @@ publish.workspace = true
 name = "picokey-gui"
 path = "src/main.rs"
 
+[features]
+# 默认接线真实硬件后端：release 构建开箱即连真机。
+# 无系统库的机器（或 CI 的 macOS/Windows runner）用 --no-default-features 构建纯软件版。
+default = ["hardware"]
+hardware = [
+    "core-ctap/device-hid",
+    "core-oath/device-pcsc",
+    "core-phy/device-pcsc",
+]
+
 [dependencies]
 eframe.workspace = true
 egui.workspace = true

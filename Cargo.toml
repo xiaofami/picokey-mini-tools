@@ -42,7 +42,7 @@ base64 = "0.22"
 crc32fast = "1"
 
 # 需联网拉取的新增依赖（GUI / CBOR / 硬件 I/O / 配置路径）
-eframe = "0.38"
+eframe = { version = "0.38", features = ["glow"] }
 egui = "0.38"
 ciborium = "0.2"
 hidapi = "2.6"

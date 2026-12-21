@@ -153,7 +153,17 @@ pub struct PicoKeyApp {
 }
 
 impl PicoKeyApp {
+    /// 默认入口：接线真实硬件后端（每个后端独立尝试，失败时逐项回退到 fake）。
     pub fn new(cc: &eframe::CreationContext<'_>, probe: Box<dyn ProbeSource>) -> Self {
+        Self::with_deps(cc, probe, WorkspaceDeps::hardware())
+    }
+
+    /// 注入后端依赖的构造器（测试/演示可传 [`WorkspaceDeps::demo`]）。
+    pub fn with_deps(
+        cc: &eframe::CreationContext<'_>,
+        probe: Box<dyn ProbeSource>,
+        deps: WorkspaceDeps,
+    ) -> Self {
         theme::apply_cjk_font(&cc.egui_ctx);
         theme::apply_theme(&cc.egui_ctx, ThemeMode::default());
         let mut state = AppState {
@@ -161,6 +171,15 @@ impl PicoKeyApp {
             ..AppState::default()
         };
         state.push_log(NotifyLevel::Info, "PicoKey GUI 启动".to_owned());
+        // 后端接线结果写入内存日志（只有名称与中文状态，不含任何 secret）。
+        for backend in &deps.backends {
+            let level = if backend.real {
+                NotifyLevel::Success
+            } else {
+                NotifyLevel::Warn
+            };
+            state.push_log(level, format!("后端 {}：{}", backend.name, backend.detail));
+        }
         state.notifications.push(
             NotifyLevel::Info,
             "欢迎使用 PicoKey GUI。按 r 刷新仪表盘，按 q 退出。",
@@ -168,13 +187,19 @@ impl PicoKeyApp {
         Self {
             state,
             workspaces: Workspaces::default(),
-            deps: WorkspaceDeps::demo(),
+            deps,
             probe,
         }
     }
 
+    /// 默认探测源 + 硬件后端。
     pub fn with_default_probe(cc: &eframe::CreationContext<'_>) -> Self {
         Self::new(cc, Box::new(NoopProbeSource))
+    }
+
+    /// 演示模式入口（`--demo`）：强制全部使用内存 fake，不访问真实设备。
+    pub fn with_demo_probe(cc: &eframe::CreationContext<'_>) -> Self {
+        Self::with_deps(cc, Box::new(NoopProbeSource), WorkspaceDeps::demo())
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -234,6 +259,12 @@ impl PicoKeyApp {
                     ui.colored_label(
                         egui::Color32::from_rgb(220, 170, 60),
                         "演示后端：不连接真实设备",
+                    );
+                } else {
+                    let real = self.deps.backends.iter().filter(|b| b.real).count();
+                    ui.colored_label(
+                        egui::Color32::from_rgb(90, 180, 120),
+                        format!("硬件后端：{real} / {} 项已连接", self.deps.backends.len()),
                     );
                 }
                 ui.separator();
@@ -332,6 +363,16 @@ impl PicoKeyApp {
 
         ui.add_space(12.0);
         ui.separator();
+        ui.label(RichText::new("设备后端（启动时接线结果）").strong());
+        let backends = self.deps.backend_rows();
+        let backend_rows: Vec<(&str, &crate::dashboard::ProbeStatus)> = backends
+            .iter()
+            .map(|(name, status)| (*name, status))
+            .collect();
+        widgets::probe_table(ui, &backend_rows);
+
+        ui.add_space(12.0);
+        ui.separator();
         ui.label(RichText::new("最近通知").strong());
         // 只显示最近几条
         let items: Vec<_> = self
@@ -372,7 +413,7 @@ impl eframe::App for PicoKeyApp {
     }
 }
 
-/// 构建 NativeOptions（窗口标题/最小尺寸/图标）。
+/// 构建 NativeOptions（窗口标题/最小尺寸/图标/渲染后端）。
 pub fn native_options() -> eframe::NativeOptions {
     let viewport = egui::ViewportBuilder::default()
         .with_title("PicoKey GUI")
@@ -381,6 +422,9 @@ pub fn native_options() -> eframe::NativeOptions {
         .with_icon(app_icon());
     eframe::NativeOptions {
         viewport,
+        // 显式使用 glow（OpenGL）后端：部分本机 Vulkan 驱动（如 musa libVK_MT.so）
+        // 在创建 surface 时会崩溃，而 wgpu 是 eframe 的默认后端。
+        renderer: eframe::Renderer::Glow,
         ..Default::default()
     }
 }
@@ -448,10 +492,21 @@ where
                 println!("picokey-gui {}", env!("CARGO_PKG_VERSION"));
                 return Some(0);
             }
+            // 由 [`demo_requested`] 处理：强制演示模式，但仍启动 GUI。
+            "--demo" => {}
             _ => {}
         }
     }
     None
+}
+
+/// 是否请求演示模式（`--demo`）：强制使用内存 fake，不访问真实设备。
+pub fn demo_requested<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().skip(1).any(|arg| arg.as_ref() == "--demo")
 }
 
 fn print_help() {
@@ -463,6 +518,11 @@ fn print_help() {
     println!("选项:");
     println!("  -h, --help       显示帮助（不启动 GUI）");
     println!("  -V, --version    显示版本（不启动 GUI）");
+    println!("      --demo       强制演示模式：只用内存 fake，不连接真实设备");
+    println!();
+    println!("默认启动会尝试连接真实 FIDO HID / PC/SC 设备；");
+    println!("未检测到的后端会在仪表盘显示中文原因并回退到演示数据。");
+    println!("无硬件支持的构建（--no-default-features）始终以演示模式运行。");
     println!();
     println!("快捷键:");
     println!("  r    刷新仪表盘");
@@ -543,6 +603,16 @@ mod tests {
     }
 
     #[test]
+    fn cli_demo_flag_keeps_gui_running() {
+        // --demo 不退出，只切换后端模式。
+        assert_eq!(handle_cli_args(["picokey-gui", "--demo"]), None);
+        assert!(demo_requested(["picokey-gui", "--demo"]));
+        assert!(!demo_requested(["picokey-gui"]));
+        assert!(!demo_requested(["picokey-gui", "--help"]));
+        assert!(!demo_requested(Vec::<String>::new()));
+    }
+
+    #[test]
     fn app_icon_is_generated_rgba() {
         let icon = app_icon();
         assert_eq!(icon.width, 64);
@@ -564,5 +634,12 @@ mod tests {
         let opts = native_options();
         assert!(opts.viewport.icon.is_some());
         assert_eq!(opts.viewport.inner_size, Some(egui::vec2(1200.0, 760.0)));
+    }
+
+    #[test]
+    fn native_options_use_glow_renderer() {
+        // 本机 Vulkan 驱动在 create_surface 时会崩溃，必须固定走 glow（OpenGL）。
+        let opts = native_options();
+        assert_eq!(opts.renderer, eframe::Renderer::Glow);
     }
 }
