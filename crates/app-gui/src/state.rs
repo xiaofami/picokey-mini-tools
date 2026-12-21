@@ -115,6 +115,8 @@ pub enum ConfirmKind {
     Restore,
     FlashFirmware,
     OfflineAudit,
+    /// 覆盖已有文件前的二次确认（resident passkey 元数据导出）。
+    ExportPasskeys,
 }
 
 impl ConfirmKind {
@@ -128,6 +130,7 @@ impl ConfirmKind {
             Self::Restore => "RESTORE",
             Self::FlashFirmware => "FLASH",
             Self::OfflineAudit => "AUDIT",
+            Self::ExportPasskeys => "EXPORT",
         }
     }
 
@@ -142,6 +145,7 @@ impl ConfirmKind {
             Self::Restore => "恢复备份到设备",
             Self::FlashFirmware => "刷写固件",
             Self::OfflineAudit => "离线 PIN 审计",
+            Self::ExportPasskeys => "导出 passkey 元数据",
         }
     }
 
@@ -158,6 +162,10 @@ impl ConfirmKind {
             Self::OfflineAudit => {
                 "PIN 审计会枚举你自有备份中的 PIN 空间：仅用于你自己的备份；\
                  结果属于敏感信息，不要截图或上传。"
+            }
+            Self::ExportPasskeys => {
+                "将把 resident passkey 的公开元数据写入指定文件（权限 0600），\
+                 不会导出 PIN、私钥或 secret。"
             }
         }
     }

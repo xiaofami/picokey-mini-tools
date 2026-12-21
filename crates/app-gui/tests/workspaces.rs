@@ -10,7 +10,10 @@ use std::time::Duration;
 use app_gui::notifications::NotifyLevel;
 use app_gui::state::{FixedClock, TaskUpdate};
 use app_gui::workspaces::backup::{BackupMode, BackupWorkspace, WizardStep};
-use app_gui::workspaces::ctap::CtapWorkspace;
+use app_gui::workspaces::ctap::{
+    build_export_csv, build_export_json, group_by_rp, write_export, CtapWorkspace, ExportFormat,
+    PasskeyView, ResidentRow, RpTreeState, EXPORT_CSV_HEADER, EXPORT_SCHEMA,
+};
 use app_gui::workspaces::oath::OathWorkspace;
 use app_gui::workspaces::offline::{ExtractView, OfflineWorkspace};
 use app_gui::workspaces::phy::PhyWorkspace;
@@ -242,6 +245,592 @@ fn ctap_resident_list_search_delete() {
     assert!(ws.handle_confirm(&mut device));
     assert_eq!(device.resident_count(), 2);
     assert_eq!(ws.resident.len(), 1);
+}
+
+#[test]
+fn ctap_resident_row_exposes_full_metadata() {
+    let mut credential =
+        sample_resident("github.com", "alice", &[0xde, 0xad, 0xbe, 0xef, 0x01, 0x02]);
+    credential.rp.name = Some("GitHub".into());
+    credential.user.id = vec![0x01, 0x02, 0xff];
+    credential.user.display_name = Some("Alice A.".into());
+    credential.cred_protect = Some(3);
+    credential.has_large_blob_key = true;
+    credential.third_party_payment = Some(true);
+
+    let mut device = FakeDevice::new().with_resident(credential);
+    device.pin_set("1234").unwrap();
+
+    let mut ws = CtapWorkspace::default();
+    ws.pin.set("1234");
+    ws.load_resident(&mut device).unwrap();
+
+    let row = &ws.resident[0];
+    assert_eq!(row.rp_id, "github.com");
+    assert_eq!(row.rp_name.as_deref(), Some("GitHub"));
+    assert_eq!(row.rp_id_hash_hex, hex::encode(kdf::sha256(b"github.com")));
+    assert_eq!(row.user_name.as_deref(), Some("alice"));
+    assert_eq!(row.user_display_name.as_deref(), Some("Alice A."));
+    assert_eq!(row.user_id_hex, "0102ff");
+    assert_eq!(row.credential_id_hex, "deadbeef0102");
+    assert_eq!(row.cred_protect, Some(3));
+    assert_eq!(row.cred_protect_label(), "userVerificationRequired");
+    assert_eq!(row.cred_protect_display(), "3（userVerificationRequired）");
+    assert!(row.has_large_blob_key);
+    assert_eq!(row.large_blob_key_label(), "有");
+    assert_eq!(row.third_party_payment, Some(true));
+    assert_eq!(row.third_party_payment_label(), "是");
+    assert_eq!(row.user_label(), "alice（Alice A.）");
+    assert_eq!(row.short_id(), "deadbeef0102");
+}
+
+#[test]
+fn ctap_resident_row_labels_and_short_id() {
+    let long_id: Vec<u8> = (0..20).collect();
+    let mut credential = sample_resident("example.com", "bob", &long_id);
+    credential.cred_protect = None;
+    credential.third_party_payment = Some(false);
+
+    let mut device = FakeDevice::new().with_resident(credential);
+    device.pin_set("1234").unwrap();
+
+    let mut ws = CtapWorkspace::default();
+    ws.pin.set("1234");
+    ws.load_resident(&mut device).unwrap();
+    let row = &mut ws.resident[0];
+
+    assert_eq!(row.short_id(), format!("{}…", &row.credential_id_hex[..16]));
+    assert_eq!(row.cred_protect_display(), "未设置");
+    assert_eq!(row.third_party_payment_label(), "否");
+    assert_eq!(row.large_blob_key_label(), "无");
+    assert_eq!(row.user_label(), "bob");
+
+    row.cred_protect = Some(1);
+    assert_eq!(row.cred_protect_label(), "userVerificationOptional");
+    row.cred_protect = Some(2);
+    assert_eq!(
+        row.cred_protect_label(),
+        "userVerificationOptionalWithCredentialIDList"
+    );
+    row.cred_protect = Some(9);
+    assert_eq!(row.cred_protect_label(), "未知取值");
+    row.cred_protect = None;
+    assert_eq!(row.cred_protect_label(), "未设置");
+
+    row.user_name = None;
+    row.user_display_name = Some("Bobby".into());
+    assert_eq!(row.user_label(), "Bobby");
+    row.user_display_name = None;
+    assert_eq!(row.user_label(), "-");
+}
+
+#[test]
+fn ctap_selection_and_copy_state_machine() {
+    let mut device = FakeDevice::new()
+        .with_resident(sample_resident("github.com", "alice", &[1, 2, 3]))
+        .with_resident(sample_resident("example.com", "bob", &[4, 5, 6]));
+    device.pin_set("1234").unwrap();
+
+    let mut ws = CtapWorkspace::default();
+    ws.pin.set("1234");
+    ws.load_resident(&mut device).unwrap();
+    assert_eq!(ws.selected, None);
+    assert!(!ws.copied_selected());
+
+    ws.select_row(Some(0));
+    assert_eq!(ws.selected, Some(0));
+    assert!(ws.selected_row().is_some());
+    let copied = ws.copy_selected_credential_id().unwrap();
+    assert_eq!(copied, ws.resident[0].credential_id_hex.as_str());
+    assert!(ws.copied_selected());
+
+    ws.select_row(Some(1));
+    assert!(!ws.copied_selected(), "切换选中行后应清除“已复制”提示");
+    assert_eq!(ws.selected, Some(1));
+
+    ws.select_row(Some(99));
+    assert_eq!(ws.selected, None, "越界索引视为取消选择");
+
+    ws.select_row(Some(0));
+    ws.clear_selection();
+    assert_eq!(ws.selected, None);
+    assert!(!ws.copied_selected());
+
+    // 重新加载列表会重置选中与复制提示。
+    ws.select_row(Some(0));
+    ws.copy_selected_credential_id();
+    ws.pin.set("1234");
+    ws.load_resident(&mut device).unwrap();
+    assert_eq!(ws.selected, None);
+    assert!(!ws.copied_selected());
+
+    // 删除成功后同样重置选中状态。
+    ws.select_row(Some(0));
+    ws.pin.set("1234");
+    ws.request_delete("github.com", vec![1, 2, 3]);
+    *ws.confirm.input_mut() = "DELETE".into();
+    assert!(ws.handle_confirm(&mut device));
+    assert_eq!(ws.selected, None);
+    assert!(!ws.copied_selected());
+}
+
+// ---------------------------------------------------------------------------
+// resident passkey：树形折叠 / 详情折叠 / 导出
+// ---------------------------------------------------------------------------
+
+/// 假 PIN：只应存在于内存输入中，绝不能进入任何导出内容。
+const FAKE_PIN: &str = "918273";
+
+fn export_row(rp_id: &str, rp_name: Option<&str>, user: &str, credential: &[u8]) -> ResidentRow {
+    ResidentRow {
+        rp_id: rp_id.to_owned(),
+        rp_name: rp_name.map(str::to_owned),
+        rp_id_hash_hex: hex::encode(kdf::sha256(rp_id.as_bytes())),
+        user_name: Some(user.to_owned()),
+        user_display_name: Some(format!("{user} 显示名")),
+        user_id_hex: hex::encode(format!("user-{user}")),
+        credential_id: credential.to_vec(),
+        credential_id_hex: hex::encode(credential),
+        cred_protect: Some(3),
+        has_large_blob_key: true,
+        third_party_payment: Some(false),
+    }
+}
+
+/// 递归遍历导出 JSON，返回假 PIN 出现的次数：
+/// - 任何层级的键名都不得包含 `pin`；
+/// - 假 PIN 只允许作为白名单字段的值出现。
+fn count_pin_in_allowed_fields(
+    value: &serde_json::Value,
+    path: &str,
+    allowed: &std::collections::BTreeSet<&str>,
+) -> usize {
+    match value {
+        serde_json::Value::Object(map) => map
+            .iter()
+            .map(|(key, child)| {
+                assert!(
+                    !key.to_ascii_lowercase().contains("pin"),
+                    "{path}.{key} 不得是 pin 字段"
+                );
+                count_pin_in_allowed_fields(child, &format!("{path}.{key}"), allowed)
+            })
+            .sum(),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                count_pin_in_allowed_fields(item, &format!("{path}[{index}]"), allowed)
+            })
+            .sum(),
+        serde_json::Value::String(text) if text.contains(FAKE_PIN) => {
+            let key = path.rsplit('.').next().unwrap_or(path);
+            assert!(allowed.contains(key), "{path} 含假 PIN，但不是白名单字段");
+            1
+        }
+        _ => 0,
+    }
+}
+
+#[test]
+fn ctap_tree_groups_and_fold_state_machine() {
+    let rows = vec![
+        export_row("github.com", Some("GitHub"), "alice", &[1, 2, 3]),
+        export_row("github.com", Some("GitHub"), "bob", &[4, 5, 6]),
+        export_row("example.com", None, "carol", &[7, 8, 9]),
+    ];
+    let groups = group_by_rp(&rows);
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].rp_id, "example.com", "分组按 rp_id 排序");
+    assert_eq!(groups[0].rows, vec![2]);
+    assert_eq!(groups[1].rp_id, "github.com");
+    assert_eq!(groups[1].rp_name.as_deref(), Some("GitHub"));
+    assert_eq!(groups[1].rows, vec![0, 1]);
+
+    let mut tree = RpTreeState::default();
+    assert!(!tree.is_collapsed("github.com"), "默认全部展开");
+    tree.toggle("github.com");
+    assert!(tree.is_collapsed("github.com"));
+    assert!(!tree.is_collapsed("example.com"));
+    tree.toggle("github.com");
+    assert!(!tree.is_collapsed("github.com"));
+
+    tree.collapse_all(&rows);
+    assert!(tree.is_collapsed("github.com"));
+    assert!(tree.is_collapsed("example.com"));
+    tree.expand_all();
+    assert!(!tree.is_collapsed("github.com"));
+    assert!(!tree.is_collapsed("example.com"));
+
+    // 工作区默认树形视图，折叠操作走同一状态机。
+    let mut ws = CtapWorkspace::default();
+    assert_eq!(ws.view, PasskeyView::Tree);
+    ws.resident = rows;
+    ws.toggle_rp("github.com");
+    assert!(ws.tree.is_collapsed("github.com"));
+    ws.collapse_all_rps();
+    assert!(ws.tree.is_collapsed("example.com"));
+    ws.expand_all_rps();
+    assert_eq!(ws.tree, RpTreeState::default());
+}
+
+#[test]
+fn ctap_detail_collapses_and_reopens_on_new_selection() {
+    let mut ws = CtapWorkspace {
+        resident: vec![
+            export_row("github.com", None, "alice", &[1]),
+            export_row("example.com", None, "bob", &[2]),
+        ],
+        ..CtapWorkspace::default()
+    };
+    assert!(ws.detail_open, "详情默认展开");
+    ws.toggle_detail();
+    assert!(!ws.detail_open);
+
+    ws.select_row(Some(0));
+    assert!(ws.detail_open, "选中新行时自动展开详情");
+
+    ws.toggle_detail();
+    ws.select_row(Some(0));
+    assert!(!ws.detail_open, "重复选中同一行不强制展开");
+
+    ws.select_row(Some(1));
+    assert!(ws.detail_open, "切换到另一行时再次展开");
+
+    ws.select_row(None);
+    assert_eq!(ws.selected, None);
+}
+
+#[test]
+fn passkey_export_json_contains_only_metadata() {
+    let rows = vec![
+        export_row(
+            "github.com",
+            Some("GitHub"),
+            "alice",
+            &[0xde, 0xad, 0xbe, 0xef],
+        ),
+        export_row("example.com", None, "bob", &[0x01, 0x02]),
+    ];
+    // 假 PIN 只放在工作区内存里；导出是纯函数、不读取工作区状态。
+    // 下面的断言是防御性的：rows 本身并不含 PIN，它主要防止将来把敏感字段塞进 ResidentRow。
+    let mut ws = CtapWorkspace::default();
+    ws.pin.set(FAKE_PIN);
+    ws.resident = rows.clone();
+    assert_eq!(ws.pin.value(), FAKE_PIN);
+
+    let json = build_export_json(&rows);
+    assert!(!json.contains(FAKE_PIN), "导出内容不得包含 PIN");
+    assert!(!json.contains("\"pin\""), "导出内容不得包含 pin 字段");
+    assert!(!json.contains("private_key"));
+    assert!(!json.contains("\"secret\""));
+
+    let document: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(document["schema"], EXPORT_SCHEMA);
+    assert_eq!(document["count"], 2);
+    let credentials = document["credentials"].as_array().unwrap();
+    assert_eq!(credentials.len(), 2);
+
+    // 字段白名单：任何新增字段都必须先过安全评审。
+    let allowed: std::collections::BTreeSet<&str> = [
+        "rp_id",
+        "rp_name",
+        "rp_id_hash_hex",
+        "user_name",
+        "user_display_name",
+        "user_id_hex",
+        "credential_id_hex",
+        "cred_protect",
+        "cred_protect_label",
+        "large_blob_key",
+        "third_party_payment",
+    ]
+    .into_iter()
+    .collect();
+    for credential in credentials {
+        let keys: std::collections::BTreeSet<&str> = credential
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, allowed, "JSON 字段必须严格等于白名单");
+    }
+
+    let first = &credentials[0];
+    assert_eq!(first["rp_id"], "github.com");
+    assert_eq!(first["rp_name"], "GitHub");
+    assert_eq!(first["credential_id_hex"], "deadbeef");
+    assert_eq!(first["cred_protect"], 3);
+    assert_eq!(first["cred_protect_label"], "userVerificationRequired");
+    assert_eq!(first["large_blob_key"], true);
+    assert_eq!(first["third_party_payment"], false);
+    assert!(credentials[1]["rp_name"].is_null());
+
+    // 更强的不变量：元数据值本身“看起来像”敏感值（含假 PIN、公式前缀）时，
+    // 导出后也只能作为白名单字段的值出现，绝不能变成独立的 pin 键。
+    let mut suspicious = export_row(
+        "evil.example",
+        Some(&format!("=cmd|'/C calc'!A0 {FAKE_PIN}")),
+        &format!("=user {FAKE_PIN}"),
+        &[0x09],
+    );
+    suspicious.user_display_name = Some(format!("@display {FAKE_PIN}"));
+    let json = build_export_json(std::slice::from_ref(&suspicious));
+    let document: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert!(
+        document["credentials"][0].get("pin").is_none(),
+        "不得存在单独的 pin 键"
+    );
+    assert_eq!(
+        document["credentials"][0]["user_name"],
+        format!("=user {FAKE_PIN}")
+    );
+    assert_eq!(
+        count_pin_in_allowed_fields(&document, "$", &allowed),
+        3,
+        "假 PIN 只能作为 rp_name/user_name/user_display_name 的值出现"
+    );
+}
+
+#[test]
+fn passkey_export_csv_header_rows_and_escaping() {
+    let rows = vec![
+        export_row(
+            "github.com",
+            Some("Git, Hub \"Inc\""),
+            "alice",
+            &[0xde, 0xad, 0xbe, 0xef],
+        ),
+        export_row("example.com", None, "bob", &[0x01]),
+    ];
+    let csv = build_export_csv(&rows);
+    // 防御性断言：rows 本身不含 PIN，真正的保证是下面的表头/字段白名单核对。
+    assert!(!csv.contains(FAKE_PIN));
+    assert!(
+        !csv.to_ascii_lowercase().contains("pin"),
+        "CSV 不得含 pin 字段"
+    );
+
+    let lines: Vec<&str> = csv.lines().collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0], EXPORT_CSV_HEADER);
+    // 独立于常量的白名单核对：新增列必须先过安全评审。
+    assert_eq!(
+        lines[0].split(',').collect::<Vec<_>>(),
+        [
+            "rp_id",
+            "rp_name",
+            "rp_id_hash_hex",
+            "user_name",
+            "user_display_name",
+            "user_id_hex",
+            "credential_id_hex",
+            "cred_protect",
+            "cred_protect_label",
+            "large_blob_key",
+            "third_party_payment",
+        ]
+    );
+    assert!(
+        lines[1].starts_with("github.com,\"Git, Hub \"\"Inc\"\"\","),
+        "含逗号/引号的值必须转义：{}",
+        lines[1]
+    );
+    assert!(lines[1].contains("deadbeef"));
+    assert!(lines[1].contains("userVerificationRequired"));
+    assert!(lines[1].ends_with(",true,false"));
+    assert!(lines[2].starts_with("example.com,,"));
+}
+
+#[test]
+fn passkey_export_csv_neutralizes_formula_injection() {
+    let mut plain = export_row("github.com", Some("\rCR"), "alice", &[1]);
+    plain.user_name = Some("-2+3".into());
+    plain.user_display_name = Some("\tTAB".into());
+    let rows = vec![
+        plain,
+        export_row("=evil.example", Some("+SUM(A1)"), "@cmd|'/C calc'!A0", &[2]),
+        export_row("evil.example", Some("=cmd,\"quoted\""), "bob", &[3]),
+    ];
+    let csv = build_export_csv(&rows);
+
+    // 每个可执行前缀都被 ' 中和；含逗号/引号的公式仍照常转义。
+    for expected in [
+        "'-2+3",
+        "'\tTAB",
+        "\"'\rCR\"",
+        "'=evil.example",
+        "'+SUM(A1)",
+        "'@cmd|'/C calc'!A0",
+        "\"'=cmd,\"\"quoted\"\"\"",
+    ] {
+        assert!(
+            csv.contains(expected),
+            "缺少中和后的字段 {expected:?}：\n{csv}"
+        );
+    }
+
+    // 任何行或裸字段都不得以公式前缀开头。
+    for line in csv.lines() {
+        assert!(
+            !matches!(
+                line.chars().next(),
+                Some('=' | '+' | '-' | '@' | '\t' | '\r')
+            ),
+            "行以公式前缀开头：{line:?}"
+        );
+        for segment in line.split(',') {
+            assert!(
+                !matches!(
+                    segment.chars().next(),
+                    Some('=' | '+' | '-' | '@' | '\t' | '\r')
+                ),
+                "字段未中和：{segment:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ctap_reload_resets_stale_collapsed_rps() {
+    let mut device = FakeDevice::new()
+        .with_resident(sample_resident("github.com", "alice", &[1, 2, 3]))
+        .with_resident(sample_resident("example.com", "bob", &[4, 5, 6]));
+    device.pin_set("1234").unwrap();
+
+    let mut ws = CtapWorkspace::default();
+    ws.pin.set("1234");
+    ws.load_resident(&mut device).unwrap();
+    ws.collapse_all_rps();
+    assert!(ws.tree.is_collapsed("github.com"));
+
+    // 同一 RP 重新加载后应展开：折叠集合不能跨快照残留。
+    ws.pin.set("1234");
+    ws.load_resident(&mut device).unwrap();
+    assert!(!ws.tree.is_collapsed("github.com"), "重新加载后应展开");
+    assert_eq!(ws.tree, RpTreeState::default());
+
+    // RP 从列表消失后，其折叠项也不得残留。
+    ws.collapse_all_rps();
+    ws.pin.set("1234");
+    ws.rp_filter = "example.com".into();
+    ws.load_resident(&mut device).unwrap();
+    assert!(!ws.tree.is_collapsed("github.com"));
+    assert!(!ws.tree.is_collapsed("example.com"));
+}
+
+#[cfg(unix)]
+#[test]
+fn passkey_export_file_is_0600_and_rejects_symlink() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_dir("passkey-export");
+    let path = dir.join("passkeys.json");
+    write_export(&path, "{}").unwrap();
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "导出文件必须是 0600");
+
+    // 已有文件被放宽权限后，再次导出仍强制 0600。
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    write_export(&path, "{\"schema\":\"x\"}").unwrap();
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "{\"schema\":\"x\"}"
+    );
+
+    // 符号链接：拒绝写入，目标保持不变。
+    let target = dir.join("target.txt");
+    std::fs::write(&target, "keep").unwrap();
+    let link = dir.join("link.json");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert!(write_export(&link, "evil").is_err());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+
+    // 目录同样拒绝。
+    assert!(write_export(&dir, "x").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn passkey_export_symlink_path_is_rejected_before_confirmation() {
+    let dir = temp_dir("passkey-export-link");
+    let target = dir.join("target.json");
+    std::fs::write(&target, "keep").unwrap();
+    let link = dir.join("link.json");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let mut ws = CtapWorkspace {
+        resident: vec![export_row("github.com", None, "alice", &[1])],
+        export_path: link.display().to_string(),
+        ..CtapWorkspace::default()
+    };
+    ws.request_export(ExportFormat::Json);
+    assert!(ws.status.contains("符号链接"));
+    assert!(!ws.confirm.is_pending(), "符号链接不得进入覆盖确认");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+}
+
+#[test]
+fn passkey_export_request_validates_and_confirms_overwrite() {
+    let dir = temp_dir("passkey-export-confirm");
+    let mut ws = CtapWorkspace::default();
+
+    // 没有数据：直接报错，不写文件。
+    ws.request_export(ExportFormat::Json);
+    assert!(ws.status.contains("暂无"));
+
+    ws.resident = vec![export_row(
+        "github.com",
+        Some("GitHub"),
+        "alice",
+        &[1, 2, 3],
+    )];
+    ws.request_export(ExportFormat::Json);
+    assert!(ws.status.contains("路径"));
+
+    // 不存在的路径：立即写出，无需确认。
+    let path = dir.join("passkeys.json");
+    ws.export_path = path.display().to_string();
+    ws.request_export(ExportFormat::Json);
+    assert!(path.is_file());
+    assert!(!ws.confirm.is_pending());
+    let json = std::fs::read_to_string(&path).unwrap();
+    assert!(json.contains("\"schema\": \"picokey-passkeys/1\""));
+
+    // 覆盖已有文件：先要求 EXPORT 二次确认，错误文本不得写入。
+    ws.request_export(ExportFormat::Csv);
+    assert!(ws.confirm.is_pending());
+    assert!(ws.pending_export.is_some());
+    assert!(ws.status.contains("EXPORT"));
+    *ws.confirm.input_mut() = "export".into();
+    assert!(!ws.handle_confirm(&mut FakeDevice::new()));
+    assert!(ws.pending_export.is_some(), "确认失败时保留待导出项");
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("\"schema\": \"picokey-passkeys/1\""));
+
+    *ws.confirm.input_mut() = "EXPORT".into();
+    assert!(ws.handle_confirm(&mut FakeDevice::new()));
+    assert!(ws.pending_export.is_none());
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .starts_with(EXPORT_CSV_HEADER));
+
+    // 取消确认：清理待导出项，不再写入。
+    ws.request_export(ExportFormat::Json);
+    assert!(ws.confirm.is_pending());
+    ws.confirm.cancel();
+    ws.cancel_pending_export();
+    assert!(ws.pending_export.is_none());
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .starts_with(EXPORT_CSV_HEADER),
+        "取消后不得改写文件"
+    );
 }
 
 // ---------------------------------------------------------------------------

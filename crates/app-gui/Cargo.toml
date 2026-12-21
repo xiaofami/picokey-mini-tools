@@ -34,3 +34,4 @@ core-phy.workspace = true
 core-backup.workspace = true
 zeroize.workspace = true
 hex.workspace = true
+serde_json.workspace = true
