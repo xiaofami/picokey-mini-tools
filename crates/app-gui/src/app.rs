@@ -1,11 +1,11 @@
 use egui::{self, RichText};
 
-use crate::dashboard::{DashboardSnapshot, NoopProbeSource, ProbeSource};
+use crate::dashboard::{DashboardSnapshot, ProbeSource};
 use crate::notifications::{NotificationRing, NotifyLevel};
 use crate::state::SystemClock;
 use crate::theme::{self, LayoutBreakpoints, ThemeMode};
 use crate::widgets::{self, ConfirmDialog, StatusBarState};
-use crate::workspaces::{self, WorkspaceDeps, Workspaces};
+use crate::workspaces::{self, BackendProbeSource, WorkspaceDeps, Workspaces};
 
 /// 工作区路由。后续 T5 在对应分支接入真实页面。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -192,14 +192,19 @@ impl PicoKeyApp {
         }
     }
 
-    /// 默认探测源 + 硬件后端。
+    /// 默认探测源 + 硬件后端：仪表盘直接反映启动时的真实接线结果。
     pub fn with_default_probe(cc: &eframe::CreationContext<'_>) -> Self {
-        Self::new(cc, Box::new(NoopProbeSource))
+        let deps = WorkspaceDeps::hardware();
+        let probe = Box::new(BackendProbeSource::from_deps(&deps));
+        Self::with_deps(cc, probe, deps)
     }
 
-    /// 演示模式入口（`--demo`）：强制全部使用内存 fake，不访问真实设备。
+    /// 演示模式入口（`--demo`）：强制全部使用内存 fake，不访问真实设备；
+    /// 仪表盘显示各后端的演示/回退状态，而不是写死的“不可用”。
     pub fn with_demo_probe(cc: &eframe::CreationContext<'_>) -> Self {
-        Self::with_deps(cc, Box::new(NoopProbeSource), WorkspaceDeps::demo())
+        let deps = WorkspaceDeps::demo();
+        let probe = Box::new(BackendProbeSource::from_deps(&deps));
+        Self::with_deps(cc, probe, deps)
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {

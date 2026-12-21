@@ -19,12 +19,13 @@ use std::sync::Arc;
 use core_backup::picotool::ProcessPicotool;
 use core_backup::picotool::{BootselDevice, PicotoolError, PicotoolRunner};
 use core_ctap::{Device, FakeDevice};
-use core_oath::card::{ApduResponse, CcidCard, OathCard};
+use core_oath::card::{ApduResponse, CcidCard, OathCard, OathInfo};
 use core_oath::fake::FakeCard;
 use core_oath::{OathAlgorithm, Result as OathResult};
 use core_phy::{FakePhyBackend, PhyBackend};
 use egui::RichText;
 
+use crate::dashboard::{DashboardSnapshot, ProbeSource, ProbeStatus};
 use crate::state::{ConfirmGate, Confirmed, SecretInput};
 
 /// 所有工作区的状态集合，挂在应用状态上。
@@ -106,7 +107,7 @@ pub struct WorkspaceDeps {
     pub backends: Vec<BackendStatus>,
 }
 
-/// 带一个演示账户的内存 OATH 卡（演示模式与硬件回退共用）。
+/// 带一个演示账户的内存 OATH 卡（仅用于 `--demo` 演示模式）。
 fn demo_oath_card() -> OathCard<DynCard> {
     let mut card = FakeCard::new();
     card.add_totp(
@@ -116,6 +117,13 @@ fn demo_oath_card() -> OathCard<DynCard> {
         6,
     );
     OathCard::new(DynCard(Box::new(card)))
+}
+
+/// 空的内存 OATH 卡（硬件回退用）：不带任何演示账户，
+/// 避免真机模式下的界面出现 `demo:alice@example.com` 这类误导信息。
+#[cfg(feature = "hardware")]
+fn empty_oath_card() -> OathCard<DynCard> {
+    OathCard::new(DynCard(Box::new(FakeCard::new())))
 }
 
 impl WorkspaceDeps {
@@ -182,7 +190,7 @@ impl WorkspaceDeps {
                     "OATH/PCSC",
                     format!("未发现 PC/SC 读卡器：{error}"),
                 ));
-                demo_oath_card()
+                empty_oath_card()
             }
         };
 
@@ -226,11 +234,86 @@ impl WorkspaceDeps {
     }
 
     /// 仪表盘用的后端状态行（真实/演示 + 中文原因）。
-    pub fn backend_rows(&self) -> Vec<(&'static str, crate::dashboard::ProbeStatus)> {
+    pub fn backend_rows(&self) -> Vec<(&'static str, ProbeStatus)> {
         self.backends
             .iter()
             .map(|status| (status.name, status.probe_status()))
             .collect()
+    }
+}
+
+/// 基于后端接线结果的仪表盘探测源。
+///
+/// 只读取启动时记录的接线结果与已缓存的 OATH 元数据，**不发送任何 APDU/HID 命令**：
+/// 因此不会在真机上阻塞，也不会在不需要时触发触摸或 PIN 要求。
+/// 后端状态在启动时固定，`r` 刷新只是用同一状态重新生成快照。
+#[derive(Debug, Clone)]
+pub struct BackendProbeSource {
+    backends: Vec<BackendStatus>,
+    oath_info: OathInfo,
+    oath_reader: Option<String>,
+}
+
+impl BackendProbeSource {
+    /// 从当前后端依赖生成探测源（只复制状态文本与只读元数据）。
+    pub fn from_deps(deps: &WorkspaceDeps) -> Self {
+        Self {
+            backends: deps.backends.clone(),
+            oath_info: deps.oath.info().clone(),
+            oath_reader: deps.oath.reader_name().map(str::to_owned),
+        }
+    }
+
+    fn backend_status(&self, name: &str) -> ProbeStatus {
+        self.backends
+            .iter()
+            .find(|status| status.name == name)
+            .map(BackendStatus::probe_status)
+            .unwrap_or_else(|| ProbeStatus::unavailable(format!("未接线 {name} 后端")))
+    }
+
+    /// 生成仪表盘快照（纯内存，不访问设备）。
+    pub fn snapshot(&self) -> DashboardSnapshot {
+        DashboardSnapshot {
+            device: self.backend_status("CTAP/HID"),
+            pcsc: self.backend_status("OATH/PCSC"),
+            tools: self.backend_status("picotool"),
+            audit_backend: self.backend_status("EF_PHY/PCSC"),
+            oath_summary: self.oath_summary(),
+        }
+    }
+
+    /// OATH 摘要：补充已缓存的连接元数据（不触发新的 APDU），否则退回后端接线说明。
+    fn oath_summary(&self) -> ProbeStatus {
+        let base = self.backend_status("OATH/PCSC");
+        let mut parts = Vec::new();
+        if let Some(version) = &self.oath_info.version {
+            parts.push(format!("OATH v{version}"));
+        }
+        if let Some(name) = &self.oath_info.card_name {
+            parts.push(format!("卡名：{name}"));
+        }
+        if self.oath_info.access_code_protected() {
+            parts.push("access code 已启用".to_owned());
+        }
+        if let Some(reader) = &self.oath_reader {
+            parts.push(format!("读卡器：{reader}"));
+        }
+        if parts.is_empty() {
+            return base;
+        }
+        let detail = format!("{}；{}", parts.join("，"), base.message());
+        match base {
+            ProbeStatus::Ok(_) => ProbeStatus::ok(detail),
+            ProbeStatus::Unavailable(_) => ProbeStatus::unavailable(detail),
+            ProbeStatus::Error(_) => ProbeStatus::error(detail),
+        }
+    }
+}
+
+impl ProbeSource for BackendProbeSource {
+    fn probe(&self) -> DashboardSnapshot {
+        self.snapshot()
     }
 }
 
@@ -394,5 +477,92 @@ mod tests {
         let response = card.transmit(&[0x00, 0xA1, 0x00, 0x00, 0x00]).unwrap();
         assert_eq!(response.sw, 0x6985);
         assert!(card.reader_name().is_none());
+    }
+
+    /// 用固定后端状态构造 deps（其余字段复用内存 fake，不访问真实设备）。
+    fn deps_with_backends(backends: Vec<BackendStatus>) -> WorkspaceDeps {
+        WorkspaceDeps {
+            backends,
+            demo: false,
+            ..WorkspaceDeps::demo()
+        }
+    }
+
+    #[test]
+    fn backend_probe_reports_connected_hardware() {
+        let deps = deps_with_backends(vec![
+            BackendStatus::real("CTAP/HID", "已连接 FIDO HID 设备"),
+            BackendStatus::real("OATH/PCSC", "已连接 OATH applet（PC/SC）"),
+            BackendStatus::real("EF_PHY/PCSC", "已连接 rescue CCID applet"),
+            BackendStatus::real("picotool", "已启用本机 picotool 进程后端（运行期检测）"),
+        ]);
+        let snapshot = BackendProbeSource::from_deps(&deps).probe();
+
+        assert!(snapshot.device.is_ok());
+        assert!(snapshot.device.message().contains("FIDO HID"));
+        assert!(snapshot.pcsc.is_ok());
+        assert!(snapshot.pcsc.message().contains("OATH"));
+        assert!(snapshot.tools.is_ok());
+        assert!(snapshot.audit_backend.is_ok());
+        assert!(snapshot.oath_summary.is_ok());
+        assert!(snapshot.oath_summary.message().contains("OATH"));
+        // 关键目标：真实接线时不能满屏“不可用”。
+        for (name, status) in snapshot.rows() {
+            assert!(status.is_ok(), "{name} 应显示正常：{status:?}");
+            assert!(!status.message().is_empty(), "{name} 详情不能为空");
+        }
+    }
+
+    #[test]
+    fn backend_probe_reports_fallback_reasons() {
+        let deps = WorkspaceDeps::demo();
+        let snapshot = BackendProbeSource::from_deps(&deps).probe();
+
+        for (name, status) in snapshot.rows() {
+            assert!(!status.is_ok(), "{name} 演示模式不得显示为正常");
+            assert!(
+                status.message().contains("演示"),
+                "{name} 应说明演示原因：{}",
+                status.message()
+            );
+        }
+        assert!(snapshot.device.message().contains("FIDO"));
+        assert!(snapshot.pcsc.message().contains("PC/SC"));
+        assert!(snapshot.tools.message().contains("picotool"));
+    }
+
+    #[test]
+    fn backend_probe_keeps_mixed_states_independent() {
+        let deps = deps_with_backends(vec![
+            BackendStatus::real("CTAP/HID", "已连接 FIDO HID 设备"),
+            BackendStatus::fallback("OATH/PCSC", "未发现 PC/SC 读卡器：无读卡器"),
+            BackendStatus::fallback("EF_PHY/PCSC", "未发现 PC/SC 读卡器：无读卡器"),
+            BackendStatus::real("picotool", "已启用本机 picotool 进程后端（运行期检测）"),
+        ]);
+        let snapshot = BackendProbeSource::from_deps(&deps).probe();
+
+        assert!(snapshot.device.is_ok());
+        assert!(!snapshot.pcsc.is_ok());
+        assert!(snapshot.pcsc.message().contains("读卡器"));
+        assert!(!snapshot.audit_backend.is_ok());
+        assert!(snapshot.tools.is_ok());
+        assert!(!snapshot.oath_summary.is_ok());
+    }
+
+    #[cfg(feature = "hardware")]
+    #[test]
+    fn oath_fallback_card_has_no_demo_account() {
+        // 硬件回退卡必须是空卡：不能出现 demo:alice@example.com。
+        let mut card = empty_oath_card();
+        card.connect().unwrap();
+        assert!(card.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn demo_oath_card_keeps_demo_account() {
+        let mut card = demo_oath_card();
+        card.connect().unwrap();
+        let names: Vec<_> = card.list().unwrap().into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["demo:alice@example.com"]);
     }
 }

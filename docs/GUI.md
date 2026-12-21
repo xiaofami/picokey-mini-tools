@@ -44,7 +44,7 @@ picokey-gui --version    # 查看版本
 | PIN 审计后端 | 离线 PIN 审计后端与哈希后端 |
 | OATH 摘要 | OATH 应用版本、access code 保护、账户数 |
 
-按 `r` 或点击“刷新（r）”重新探测。探测源通过 `ProbeSource` 注入，测试可注入固定结果；当前入口默认使用空探测源，所以多数项目会显示“未检测到 / 未加载”的中文原因，而不是崩溃。
+按 `r` 或点击“刷新（r）”重新生成探测结果。探测源通过 `ProbeSource` 注入，测试可注入固定结果；默认入口与 `--demo` 都使用基于后端接线结果的探测源（不发送 APDU/HID 命令），因此每项显示“正常 + 详情”或“不可用 + 中文原因”，而不是崩溃。
 
 下方还有一张**设备后端**表，显示启动时各真实后端的接线结果：
 
@@ -53,7 +53,7 @@ picokey-gui --version    # 查看版本
 | CTAP/HID | FIDO HID 设备（`HidTransport`） | 内存 `FakeDevice` + 中文原因 |
 | OATH/PCSC | OATH applet（`PcscCard`） | 内存 `FakeCard` + 中文原因 |
 | EF_PHY/PCSC | rescue CCID applet（`RescueCcidBackend`） | 内存 `FakePhyBackend` + 中文原因 |
-| picotool | 本机 `picotool` 进程（运行期检测） | 演示实现（不执行外部命令） |
+| picotool | 本机 `picotool` 进程（运行期检测） | 演示模式下为演示实现；硬件构建始终启用本机进程后端 |
 
 侧栏会显示“硬件后端：N / M 项已连接”，或在 `--demo` 时显示“演示后端：不连接真实设备”。
 
