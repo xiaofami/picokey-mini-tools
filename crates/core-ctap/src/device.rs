@@ -253,6 +253,21 @@ pub fn map_get_bytes(value: &Value, key: i64) -> Option<&[u8]> {
     }
 }
 
+/// 按文本键查找 map 成员。
+///
+/// WebAuthn 的 entity（RP / user）与 `PublicKeyCredentialDescriptor` 在 CTAP
+/// CBOR 中使用文本键（`"id"`、`"name"`、`"displayName"`、`"type"` 等），
+/// 而不是整数键。
+pub fn map_get_str<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    let Value::Map(entries) = value else {
+        return None;
+    };
+    entries
+        .iter()
+        .find(|(k, _)| matches!(k, Value::Text(text) if text == key))
+        .map(|(_, v)| v)
+}
+
 fn map_get_array(value: &Value, key: i64) -> Option<&[Value]> {
     match map_get(value, key)? {
         Value::Array(items) => Some(items.as_slice()),
@@ -463,6 +478,69 @@ pub struct MinPinLengthUpdate {
     pub min_pin_length: u32,
     pub force_change_pin: bool,
     pub pin_complexity_policy: bool,
+}
+
+// ---------------------------------------------------------------------------
+// credMgmt 响应解析
+// ---------------------------------------------------------------------------
+
+/// entity 字段：优先规范文本键，回退旧版假定的整数键。
+fn entity_field<'a>(value: &'a Value, text_key: &str, int_key: i64) -> Option<&'a Value> {
+    map_get_str(value, text_key).or_else(|| map_get(value, int_key))
+}
+
+fn entity_text<'a>(value: &'a Value, text_key: &str, int_key: i64) -> Option<&'a str> {
+    match entity_field(value, text_key, int_key)? {
+        Value::Text(text) => Some(text),
+        _ => None,
+    }
+}
+
+fn entity_bytes<'a>(value: &'a Value, text_key: &str, int_key: i64) -> Option<&'a [u8]> {
+    match entity_field(value, text_key, int_key)? {
+        Value::Bytes(bytes) => Some(bytes),
+        _ => None,
+    }
+}
+
+/// credentialID 可能是裸 bytes，也可能是 `PublicKeyCredentialDescriptor` map：
+/// 规范文本键 `{"id": bytes, "type": "public-key"}`，兼容整数键 `{1: bytes, 2: ...}`。
+fn credential_id_bytes(value: &Value) -> Option<&[u8]> {
+    match value {
+        Value::Bytes(id) => Some(id),
+        _ => entity_bytes(value, "id", 1),
+    }
+}
+
+fn parse_rp_entity(value: &Value) -> RelyingParty {
+    RelyingParty {
+        id: entity_text(value, "id", 2).unwrap_or_default().to_string(),
+        name: entity_text(value, "name", 3).map(str::to_string),
+    }
+}
+
+fn parse_user_entity(value: &Value) -> UserInfo {
+    UserInfo {
+        id: entity_bytes(value, "id", 1)
+            .map(<[u8]>::to_vec)
+            .unwrap_or_default(),
+        name: entity_text(value, "name", 2).map(str::to_string),
+        display_name: entity_text(value, "displayName", 3).map(str::to_string),
+    }
+}
+
+fn parse_resident_credential(value: &Value, rp: &RelyingParty) -> ResidentCredential {
+    ResidentCredential {
+        rp: rp.clone(),
+        user: map_get(value, 6).map(parse_user_entity).unwrap_or_default(),
+        credential_id: map_get(value, 7)
+            .and_then(credential_id_bytes)
+            .map(<[u8]>::to_vec)
+            .unwrap_or_default(),
+        cred_protect: map_get_uint(value, 10).and_then(|v| u8::try_from(v).ok()),
+        has_large_blob_key: map_get_bytes(value, 11).is_some(),
+        third_party_payment: map_get_bool(value, 12),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1145,13 +1223,7 @@ impl<T: Transport> Device for Ctap2Client<T> {
 
         let mut out = Vec::with_capacity(raw_rps.len());
         for raw in raw_rps {
-            let rp_value = map_get(&raw, 3)
-                .cloned()
-                .unwrap_or_else(|| cbor_map(Vec::new()));
-            let rp = RelyingParty {
-                id: map_get_text(&rp_value, 2).unwrap_or("").to_string(),
-                name: map_get_text(&rp_value, 3).map(str::to_string),
-            };
+            let rp = map_get(&raw, 3).map(parse_rp_entity).unwrap_or_default();
             let rp_hash = map_get_bytes(&raw, 4).unwrap_or(&[]).to_vec();
             // 过滤在客户端完成：只返回匹配的 RP（CTAP2.3 的 RP 枚举本身无过滤参数）。
             if let Some(filter) = rp_filter {
@@ -1189,30 +1261,7 @@ impl<T: Transport> Device for Ctap2Client<T> {
                         }
                     }
                     for cred in creds {
-                        let user_value = map_get(&cred, 6)
-                            .cloned()
-                            .unwrap_or_else(|| cbor_map(Vec::new()));
-                        let mut user_id = Vec::new();
-                        if let Some(id) = map_get_bytes(&user_value, 1) {
-                            user_id.extend_from_slice(id);
-                        }
-                        let user = UserInfo {
-                            id: user_id,
-                            name: map_get_text(&user_value, 2).map(str::to_string),
-                            display_name: map_get_text(&user_value, 3).map(str::to_string),
-                        };
-                        let credential_id = map_get_bytes(&cred, 7)
-                            .map(|v| v.to_vec())
-                            .unwrap_or_default();
-                        item.credentials.push(ResidentCredential {
-                            rp: rp.clone(),
-                            user,
-                            credential_id,
-                            cred_protect: map_get_uint(&cred, 10)
-                                .and_then(|v| u8::try_from(v).ok()),
-                            has_large_blob_key: map_get_bytes(&cred, 11).is_some(),
-                            third_party_payment: map_get_bool(&cred, 12),
-                        });
+                        item.credentials.push(parse_resident_credential(&cred, &rp));
                     }
                 }
                 Err(CtapError::Status(code, _)) => {
@@ -2183,10 +2232,13 @@ mod tests {
         fn rp_response(&self, index: usize) -> Vec<u8> {
             let rps = self.unique_rps();
             let (id, name) = &rps[index];
-            ok_response(Some(cbor_map(vec![
-                (3, cbor_map(vec![(2, text(id)), (3, text(name))])),
-                (4, bytes(&sha256(id.as_bytes()))),
-                (5, unsigned(rps.len() as u64)),
+            ok_response(Some(Value::Map(vec![
+                (
+                    unsigned(3),
+                    Value::Map(vec![(text("id"), text(id)), (text("name"), text(name))]),
+                ),
+                (unsigned(4), bytes(&sha256(id.as_bytes()))),
+                (unsigned(5), unsigned(rps.len() as u64)),
             ])))
         }
 
@@ -2200,18 +2252,24 @@ mod tests {
         fn cred_response(&self, rp_id: &str, index: usize) -> Vec<u8> {
             let creds = self.creds_of_rp(rp_id);
             let cred = creds[index];
-            ok_response(Some(cbor_map(vec![
+            ok_response(Some(Value::Map(vec![
                 (
-                    6,
-                    cbor_map(vec![
-                        (1, bytes(&cred.user_id)),
-                        (2, text(&cred.user_name)),
-                        (3, text(&cred.user_name)),
+                    unsigned(6),
+                    Value::Map(vec![
+                        (text("id"), bytes(&cred.user_id)),
+                        (text("name"), text(&cred.user_name)),
+                        (text("displayName"), text(&cred.user_name)),
                     ]),
                 ),
-                (7, bytes(&cred.credential_id)),
-                (9, unsigned(creds.len() as u64)),
-                (10, unsigned(1)),
+                (
+                    unsigned(7),
+                    Value::Map(vec![
+                        (text("id"), bytes(&cred.credential_id)),
+                        (text("type"), text("public-key")),
+                    ]),
+                ),
+                (unsigned(9), unsigned(creds.len() as u64)),
+                (unsigned(10), unsigned(1)),
             ])))
         }
 
@@ -2637,6 +2695,103 @@ mod tests {
             .resident_credentials(TEST_PIN, None)
             .unwrap()
             .is_empty());
+    }
+
+    /// 规范/真机固件形态：RP entity 与 user entity 使用文本键，
+    /// credentialID 是 `PublicKeyCredentialDescriptor` map。
+    #[test]
+    fn resident_credential_parses_spec_entities() {
+        let rp_value = Value::Map(vec![
+            (text("id"), text("example.com")),
+            (text("name"), text("Example")),
+        ]);
+        let rp = parse_rp_entity(&rp_value);
+        assert_eq!(rp.id, "example.com");
+        assert_eq!(rp.name.as_deref(), Some("Example"));
+
+        let cred_value = Value::Map(vec![
+            (
+                unsigned(6),
+                Value::Map(vec![
+                    (text("id"), bytes(b"user-1")),
+                    (text("name"), text("alice")),
+                    (text("displayName"), text("Alice")),
+                ]),
+            ),
+            (
+                unsigned(7),
+                Value::Map(vec![
+                    (text("id"), bytes(&[1, 2, 3])),
+                    (text("type"), text("public-key")),
+                ]),
+            ),
+            (unsigned(10), unsigned(2)),
+            (unsigned(11), bytes(&[9u8; 32])),
+            (unsigned(12), Value::Bool(true)),
+        ]);
+        // 经过 CBOR 编解码，模拟真机响应到解析器的完整路径。
+        let cred_value = cbor_decode(&cbor_encode(&cred_value).unwrap()).unwrap();
+        let parsed = parse_resident_credential(&cred_value, &rp);
+        assert_eq!(parsed.rp, rp);
+        assert_eq!(parsed.user.id, b"user-1".to_vec());
+        assert_eq!(parsed.user.name.as_deref(), Some("alice"));
+        assert_eq!(parsed.user.display_name.as_deref(), Some("Alice"));
+        assert_eq!(parsed.credential_id, vec![1, 2, 3]);
+        assert_eq!(parsed.cred_protect, Some(2));
+        assert!(parsed.has_large_blob_key);
+        assert_eq!(parsed.third_party_payment, Some(true));
+    }
+
+    /// credentialID 兼容裸 bytes 与整数键 descriptor 两种形态。
+    #[test]
+    fn resident_credential_accepts_map_and_raw_credential_id() {
+        let rp = RelyingParty::default();
+        let map_form = Value::Map(vec![(
+            unsigned(7),
+            Value::Map(vec![
+                (text("id"), bytes(&[4, 5, 6])),
+                (text("type"), text("public-key")),
+            ]),
+        )]);
+        assert_eq!(
+            parse_resident_credential(&map_form, &rp).credential_id,
+            vec![4, 5, 6]
+        );
+
+        let raw_form = Value::Map(vec![(unsigned(7), bytes(&[7, 8, 9]))]);
+        assert_eq!(
+            parse_resident_credential(&raw_form, &rp).credential_id,
+            vec![7, 8, 9]
+        );
+
+        let legacy_form = Value::Map(vec![(
+            unsigned(7),
+            cbor_map(vec![(1, bytes(&[10, 11])), (2, text("public-key"))]),
+        )]);
+        assert_eq!(
+            parse_resident_credential(&legacy_form, &rp).credential_id,
+            vec![10, 11]
+        );
+    }
+
+    /// 旧版代码假定的整数子键仍可解析（向后兼容）。
+    #[test]
+    fn resident_credential_parses_legacy_integer_entities() {
+        let rp = parse_rp_entity(&cbor_map(vec![
+            (2, text("legacy.example")),
+            (3, text("Legacy")),
+        ]));
+        assert_eq!(rp.id, "legacy.example");
+        assert_eq!(rp.name.as_deref(), Some("Legacy"));
+
+        let user = parse_user_entity(&cbor_map(vec![
+            (1, bytes(&[1, 2])),
+            (2, text("bob")),
+            (3, text("Bob")),
+        ]));
+        assert_eq!(user.id, vec![1, 2]);
+        assert_eq!(user.name.as_deref(), Some("bob"));
+        assert_eq!(user.display_name.as_deref(), Some("Bob"));
     }
 
     // -------------------------------------------------------------------
