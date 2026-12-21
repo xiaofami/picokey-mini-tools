@@ -9,7 +9,8 @@ use std::collections::BTreeSet;
 use core_ctap::{AuthenticatorInfo, CoseAlgorithm, Device, DeviceDescriptor, PinRetries};
 use egui::RichText;
 
-use crate::theme::{FONT_CAPTION, SPACING_SM};
+use crate::icons::IconKind;
+use crate::theme::{FONT_BODY, FONT_CAPTION, SPACING_MD, SPACING_SM, SPACING_XS};
 use crate::widgets::{self, BadgeTone};
 
 /// 缺失值的统一占位文本（与 [`widgets::EMPTY_VALUE_PLACEHOLDER`] 一致）。
@@ -74,18 +75,28 @@ impl InfoRow {
 pub struct InfoSection {
     pub id: &'static str,
     pub title: &'static str,
-    pub icon: &'static str,
+    /// 分区标题图标（矢量图标）。
+    pub icon: IconKind,
+    /// 内容列数（1 或 2）：条目多且值短的分区用两列减少纵向长度。
+    pub columns: usize,
     pub rows: Vec<InfoRow>,
 }
 
 impl InfoSection {
-    fn new(id: &'static str, title: &'static str, icon: &'static str, rows: Vec<InfoRow>) -> Self {
+    fn new(id: &'static str, title: &'static str, icon: IconKind, rows: Vec<InfoRow>) -> Self {
         Self {
             id,
             title,
             icon,
+            columns: 1,
             rows,
         }
+    }
+
+    /// 改为两列展示（仅用于值较短、条目较多的分区）。
+    fn two_columns(mut self) -> Self {
+        self.columns = 2;
+        self
     }
 }
 
@@ -153,6 +164,50 @@ impl DeviceInfoState {
             CopyTarget::VidPid => self.descriptor.as_ref().map(DeviceDescriptor::vid_pid),
             CopyTarget::Aaguid => self.info.as_ref().map(AuthenticatorInfo::aaguid_hex),
         }
+    }
+
+    /// 首屏摘要：`picokey info` 中最常用的信息（键值顺序稳定）。
+    ///
+    /// 缺失值统一为“未提供”；不含任何 PIN/token/secret。
+    pub fn summary_rows(&self) -> Vec<(String, String)> {
+        let info = self.info.as_ref();
+        vec![
+            ("固件版本".to_owned(), info_text(info, firmware_text)),
+            ("AAGUID".to_owned(), info_text(info, short_aaguid)),
+            (
+                "PIN 已设置".to_owned(),
+                info_text(info, |info| yes_no(info.pin_set())),
+            ),
+            ("剩余重试".to_owned(), retries_summary(self.retries)),
+            (
+                "PIN 长度".to_owned(),
+                info_text(info, |info| {
+                    format!("{}–{}", info.min_pin_length(), info.max_pin_length())
+                }),
+            ),
+            (
+                "max_msg_size".to_owned(),
+                info_text(info, |info| number(info.max_msg_size)),
+            ),
+            (
+                "max_creds_in_list".to_owned(),
+                info_text(info, |info| number(info.max_credential_count_in_list)),
+            ),
+            (
+                "large blob".to_owned(),
+                info_text(info, |info| number(info.max_serialized_large_blob_array)),
+            ),
+            (
+                "剩余 resident 槽位".to_owned(),
+                info_text(info, |info| number(info.remaining_discoverable_credentials)),
+            ),
+            (
+                "config 子命令".to_owned(),
+                info_text(info, |info| {
+                    format!("{} 个", info.authenticator_config_commands.len())
+                }),
+            ),
+        ]
     }
 
     pub fn is_collapsed(&self, id: &str) -> bool {
@@ -277,6 +332,25 @@ fn retries_text(retries: Option<PinRetries>) -> String {
     format!("{}（power_cycle_state={power_cycle}）", retries.retries)
 }
 
+/// 摘要用的重试次数：只显示数字，详细状态留给 PIN 分区。
+fn retries_summary(retries: Option<PinRetries>) -> String {
+    match retries {
+        Some(retries) => retries.retries.to_string(),
+        None => NOT_PROVIDED.to_owned(),
+    }
+}
+
+/// 摘要用的短 AAGUID：前 8 个十六进制字符 + 省略号。
+fn short_aaguid(info: &AuthenticatorInfo) -> String {
+    let full = info.aaguid_hex();
+    if full.chars().count() > 8 {
+        let head: String = full.chars().take(8).collect();
+        format!("{head}…")
+    } else {
+        full
+    }
+}
+
 fn config_commands_text(info: &AuthenticatorInfo) -> String {
     if info.authenticator_config_commands.is_empty() {
         return NOT_PROVIDED.to_owned();
@@ -302,7 +376,7 @@ fn vendor_config_commands_text(info: &AuthenticatorInfo) -> String {
 fn algorithm_row(algorithm: &CoseAlgorithm) -> InfoRow {
     InfoRow::plain(
         format!("alg {}", algorithm.alg),
-        format!("{}, type={}", algorithm.name(), algorithm.key_type),
+        format!("→ {}, type={}", algorithm.name(), algorithm.key_type),
     )
 }
 
@@ -327,7 +401,7 @@ fn device_section(
         "传输方式",
         info_text(info, |info| list(&info.transports)),
     ));
-    InfoSection::new("device", "设备", "🔌", rows)
+    InfoSection::new("device", "设备", IconKind::Device, rows)
 }
 
 fn firmware_section(info: Option<&AuthenticatorInfo>) -> InfoSection {
@@ -353,7 +427,7 @@ fn firmware_section(info: Option<&AuthenticatorInfo>) -> InfoSection {
             None => InfoRow::missing_copy(AAGUID_KEY),
         },
     ];
-    InfoSection::new("firmware", "固件与协议", "⚙", rows)
+    InfoSection::new("firmware", "固件与协议", IconKind::Shield, rows)
 }
 
 fn pin_section(info: Option<&AuthenticatorInfo>, retries: Option<PinRetries>) -> InfoSection {
@@ -384,7 +458,7 @@ fn pin_section(info: Option<&AuthenticatorInfo>, retries: Option<PinRetries>) ->
             }),
         ),
     ];
-    InfoSection::new("pin", "PIN 与策略", "🔒", rows)
+    InfoSection::new("pin", "PIN 与策略", IconKind::Lock, rows)
 }
 
 fn limits_section(info: Option<&AuthenticatorInfo>) -> InfoSection {
@@ -422,7 +496,7 @@ fn limits_section(info: Option<&AuthenticatorInfo>) -> InfoSection {
             info_text(info, vendor_config_commands_text),
         ),
     ];
-    InfoSection::new("limits", "能力与限制", "📊", rows)
+    InfoSection::new("limits", "能力与限制", IconKind::Usb, rows)
 }
 
 fn options_section(info: Option<&AuthenticatorInfo>) -> InfoSection {
@@ -437,7 +511,7 @@ fn options_section(info: Option<&AuthenticatorInfo>) -> InfoSection {
     if rows.is_empty() {
         rows.push(InfoRow::plain("选项", NOT_PROVIDED));
     }
-    InfoSection::new("options", "选项", "✅", rows)
+    InfoSection::new("options", "选项", IconKind::Check, rows).two_columns()
 }
 
 fn algorithms_section(info: Option<&AuthenticatorInfo>) -> InfoSection {
@@ -448,7 +522,7 @@ fn algorithms_section(info: Option<&AuthenticatorInfo>) -> InfoSection {
     if rows.is_empty() {
         rows.push(InfoRow::plain("算法", NOT_PROVIDED));
     }
-    InfoSection::new("algorithms", "算法", "🔑", rows)
+    InfoSection::new("algorithms", "算法", IconKind::Oath, rows)
 }
 
 /// 六个分区的纯数据映射（严格按设计方案第 3 节的字段顺序）。
@@ -481,53 +555,121 @@ fn copy_target_for_key(key: &str) -> Option<CopyTarget> {
     }
 }
 
-/// 单组内容：可复制行用带按钮的组件，其余行走 [`widgets::kv_grid`]。
-fn section_body(state: &mut DeviceInfoState, ui: &mut egui::Ui, section: &InfoSection) {
-    let mut open = !state.is_collapsed(section.id);
-    let title = if section.icon.is_empty() {
-        section.title.to_owned()
-    } else {
-        format!("{}  {}", section.icon, section.title)
-    };
-    let response = egui::CollapsingHeader::new(title)
-        .id_salt(("device-info-section", section.id))
-        .default_open(true)
-        .open(Some(open))
-        .show(ui, |ui| {
-            let plain: Vec<(String, String)> = section
-                .rows
-                .iter()
-                .filter(|row| !row.copyable)
-                .map(|row| (row.key.clone(), row.value.clone()))
-                .collect();
-            if !plain.is_empty() {
-                widgets::kv_grid(ui, section.id, &plain);
-            }
-            let tokens = widgets::current_tokens(ui);
-            for row in section.rows.iter().filter(|row| row.copyable) {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(&row.key)
-                            .size(FONT_CAPTION)
-                            .color(tokens.text_secondary),
-                    );
-                    if widgets::copyable_value(ui, &row.value) {
-                        state.copied = copy_target_for_key(&row.key);
-                    }
-                });
+/// 摘要卡中的一个紧凑条目：键（次要色小字）+ 值（强调正文）。
+fn summary_chip(ui: &mut egui::Ui, key: &str, value: &str) {
+    let tokens = widgets::current_tokens(ui);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = SPACING_XS;
+        ui.label(
+            RichText::new(key)
+                .size(FONT_CAPTION)
+                .color(tokens.text_secondary),
+        );
+        ui.label(
+            RichText::new(value)
+                .size(FONT_BODY)
+                .strong()
+                .color(tokens.text),
+        );
+    });
+}
+
+/// 首屏关键摘要卡：不滚动即可看到 picokey info 的核心信息。
+fn summary_card(state: &DeviceInfoState, ui: &mut egui::Ui) {
+    widgets::card_icon(
+        ui,
+        "device-info-summary",
+        IconKind::Dashboard,
+        "关键摘要",
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(SPACING_MD, SPACING_XS);
+                for (key, value) in state.summary_rows() {
+                    summary_chip(ui, &key, &value);
+                }
+            });
+        },
+    );
+}
+
+/// 一组键值行：普通行走 [`widgets::kv_grid`]，可复制行用带按钮的组件。
+fn rows_ui(state: &mut DeviceInfoState, ui: &mut egui::Ui, grid_id: &str, rows: &[InfoRow]) {
+    let plain: Vec<(String, String)> = rows
+        .iter()
+        .filter(|row| !row.copyable)
+        .map(|row| (row.key.clone(), row.value.clone()))
+        .collect();
+    if !plain.is_empty() {
+        widgets::kv_grid(ui, grid_id, &plain);
+    }
+    let tokens = widgets::current_tokens(ui);
+    for row in rows.iter().filter(|row| row.copyable) {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(&row.key)
+                    .size(FONT_CAPTION)
+                    .color(tokens.text_secondary),
+            );
+            if widgets::copyable_value(ui, &row.value) {
+                state.copied = copy_target_for_key(&row.key);
             }
         });
-    if response.header_response.clicked() {
-        open = !open;
-        if open {
-            state.collapsed.remove(section.id);
-        } else {
-            state.collapsed.insert(section.id);
-        }
     }
 }
 
-/// 设备信息页：工具条（刷新/复制/状态）+ 六组折叠卡片。
+/// 单组内容；`columns > 1` 时把行均分到多列（每列 Grid id 唯一）。
+fn section_body(state: &mut DeviceInfoState, ui: &mut egui::Ui, section: &InfoSection) {
+    if section.columns > 1 && section.rows.len() > 1 {
+        let split = section.rows.len().div_ceil(section.columns).max(1);
+        ui.columns(section.columns, |columns| {
+            for (index, (column, rows)) in columns
+                .iter_mut()
+                .zip(section.rows.chunks(split))
+                .enumerate()
+            {
+                rows_ui(state, column, &format!("{}-col{index}", section.id), rows);
+            }
+        });
+    } else {
+        rows_ui(state, ui, section.id, &section.rows);
+    }
+}
+
+/// 一个分区卡片：矢量图标标题 + 收起/展开 + 条目数徽章 + 内容。
+fn section_card(state: &mut DeviceInfoState, ui: &mut egui::Ui, section: &InfoSection) {
+    let open = !state.is_collapsed(section.id);
+    let mut toggle = false;
+    widgets::card_icon(
+        ui,
+        ("device-info-card", section.id),
+        section.icon,
+        section.title,
+        |ui| {
+            ui.horizontal(|ui| {
+                let label = if open { "▾ 收起" } else { "▸ 展开" };
+                if ui.small_button(label).clicked() {
+                    toggle = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    widgets::badge_dot(
+                        ui,
+                        &format!("{} 项", section.rows.len()),
+                        BadgeTone::Neutral,
+                    );
+                });
+            });
+            if open {
+                ui.add_space(SPACING_XS);
+                section_body(state, ui, section);
+            }
+        },
+    );
+    if toggle {
+        state.toggle_section(section.id);
+    }
+}
+
+/// 设备信息页：工具条（刷新/复制/状态）+ 首屏摘要 + 六组折叠卡片。
 pub fn ui(state: &mut DeviceInfoState, device: &mut dyn Device, ui: &mut egui::Ui) {
     state.ensure_loaded(device);
 
@@ -536,6 +678,9 @@ pub fn ui(state: &mut DeviceInfoState, device: &mut dyn Device, ui: &mut egui::U
         "设备信息",
         "只读展示 picokey info 的全部字段；不显示 PIN、token 或任何密钥材料。",
     );
+
+    summary_card(state, ui);
+    ui.add_space(SPACING_SM);
 
     let vid_pid = state.copy_text(CopyTarget::VidPid);
     let aaguid = state.copy_text(CopyTarget::Aaguid);
@@ -587,9 +732,7 @@ pub fn ui(state: &mut DeviceInfoState, device: &mut dyn Device, ui: &mut egui::U
     ui.add_space(SPACING_SM);
     let sections = state.sections();
     for section in &sections {
-        widgets::card(ui, ("device-info-card", section.id), "", "", |ui| {
-            section_body(state, ui, section);
-        });
+        section_card(state, ui, section);
         ui.add_space(SPACING_SM);
     }
 }
@@ -638,8 +781,95 @@ mod tests {
         );
         for section in &sections {
             assert!(!section.title.is_empty());
-            assert!(!section.icon.is_empty());
+            assert!(!section.icon.label().is_empty());
             assert!(!section.rows.is_empty(), "分区 {} 不应为空", section.id);
+        }
+    }
+
+    #[test]
+    fn section_icons_match_group_semantics() {
+        let sections = loaded_state().sections();
+        let expected = [
+            ("device", IconKind::Device),
+            ("firmware", IconKind::Shield),
+            ("pin", IconKind::Lock),
+            ("limits", IconKind::Usb),
+            ("options", IconKind::Check),
+            ("algorithms", IconKind::Oath),
+        ];
+        for (id, icon) in expected {
+            assert_eq!(find_section(&sections, id).icon, icon);
+        }
+    }
+
+    #[test]
+    fn sections_keep_all_fields() {
+        let sections = loaded_state().sections();
+        // 逐组基线：字段只允许增加，不允许减少。
+        let baseline = [
+            ("device", 4),
+            ("firmware", 8),
+            ("pin", 7),
+            ("limits", 8),
+            ("options", 11),
+            ("algorithms", 2),
+        ];
+        for (id, minimum) in baseline {
+            let section = find_section(&sections, id);
+            assert!(
+                section.rows.len() >= minimum,
+                "分区 {id} 字段数减少：{} < {minimum}",
+                section.rows.len()
+            );
+        }
+    }
+
+    fn find_summary<'a>(rows: &'a [(String, String)], key: &str) -> &'a str {
+        rows.iter()
+            .find(|(row_key, _)| row_key == key)
+            .map(|(_, value)| value.as_str())
+            .unwrap_or_else(|| panic!("摘要缺少字段 {key}"))
+    }
+
+    #[test]
+    fn summary_rows_show_key_fields() {
+        let mut state = loaded_state();
+        let full_aaguid = state.info.as_ref().unwrap().aaguid_hex();
+        let rows = state.summary_rows();
+        assert_eq!(rows.len(), 10);
+        assert_eq!(find_summary(&rows, "固件版本"), "8.2.0 (raw=0x0802)");
+        let short = find_summary(&rows, "AAGUID");
+        assert!(short.ends_with('…'));
+        assert_eq!(short, format!("{}…", &full_aaguid[..8]));
+        assert_eq!(find_summary(&rows, "PIN 已设置"), "否");
+        assert_eq!(find_summary(&rows, "剩余重试"), "8");
+        assert_eq!(find_summary(&rows, "PIN 长度"), "4–63");
+        assert_eq!(find_summary(&rows, "max_msg_size"), "7609");
+        assert_eq!(find_summary(&rows, "max_creds_in_list"), "8");
+        assert_eq!(find_summary(&rows, "large blob"), "4096");
+        assert_eq!(find_summary(&rows, "剩余 resident 槽位"), "32");
+        assert_eq!(find_summary(&rows, "config 子命令"), "0 个");
+
+        state.info.as_mut().unwrap().authenticator_config_commands = vec![0x01, 0x02];
+        assert_eq!(find_summary(&state.summary_rows(), "config 子命令"), "2 个");
+    }
+
+    #[test]
+    fn summary_reflects_pin_state_and_retries() {
+        let mut device = FakeDevice::with_pin("1234").with_retries(3);
+        let mut state = DeviceInfoState::default();
+        state.load(&mut device);
+        let rows = state.summary_rows();
+        assert_eq!(find_summary(&rows, "PIN 已设置"), "是");
+        assert_eq!(find_summary(&rows, "剩余重试"), "3");
+    }
+
+    #[test]
+    fn summary_uses_placeholder_without_info() {
+        let rows = DeviceInfoState::default().summary_rows();
+        assert_eq!(rows.len(), 10);
+        for (key, value) in &rows {
+            assert_eq!(value, NOT_PROVIDED, "摘要 {key} 应为占位文本");
         }
     }
 
@@ -701,9 +931,11 @@ mod tests {
         let sections = loaded_state().sections();
         let algorithms = find_section(&sections, "algorithms");
         let es256 = find_row(algorithms, "alg -7");
-        assert_eq!(es256.value, "ES256 (P-256), type=public-key");
+        assert_eq!(es256.value, "→ ES256 (P-256), type=public-key");
         let eddsa = find_row(algorithms, "alg -8");
-        assert_eq!(eddsa.value, "EdDSA (Ed25519), type=public-key");
+        assert_eq!(eddsa.value, "→ EdDSA (Ed25519), type=public-key");
+        // 文本键 `alg -7` 与名称 `ES256` 必须出现在同一行。
+        assert!(es256.key.contains("-7") && es256.value.contains("ES256"));
     }
 
     #[test]
@@ -800,6 +1032,13 @@ mod tests {
         assert!(!text.contains(pin), "设备信息页泄漏 PIN");
         assert!(text.contains("PIN 已设置"));
         assert_eq!(find_row(&state.sections()[2], "PIN 已设置").value, "是");
+
+        let summary: String = state
+            .summary_rows()
+            .into_iter()
+            .flat_map(|(key, value)| [key, value])
+            .collect();
+        assert!(!summary.contains(pin), "摘要卡泄漏 PIN");
     }
 
     #[test]
@@ -825,6 +1064,24 @@ mod tests {
         assert!(state.is_collapsed("device"));
         state.toggle_section("device");
         assert!(!state.is_collapsed("device"));
+    }
+
+    #[test]
+    fn collapsed_section_renders_headless() {
+        let ctx = egui::Context::default();
+        let mut device = FakeDevice::new();
+        let mut state = DeviceInfoState::default();
+        state.ensure_loaded(&mut device);
+        state.toggle_section("device");
+
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            super::ui(&mut state, &mut device, ui);
+        });
+        output.textures_delta.clear();
+
+        assert!(state.is_collapsed("device"));
+        // 折叠只影响渲染，不影响数据。
+        assert!(!state.sections().is_empty());
     }
 
     fn call_count(device: &FakeDevice, call: fn(&FakeCall) -> bool) -> usize {

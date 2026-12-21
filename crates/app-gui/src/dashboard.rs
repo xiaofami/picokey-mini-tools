@@ -1,3 +1,4 @@
+use crate::icons::IconKind;
 use crate::widgets::BadgeTone;
 
 /// 单项探测状态。
@@ -99,6 +100,8 @@ pub struct MetricCard {
     pub value: String,
     pub hint: String,
     pub tone: BadgeTone,
+    /// 指标语义图标（设备/锁/OATH 时钟/钥匙）。
+    pub icon: IconKind,
 }
 
 /// 来自各工作区的只读摘要：`None` 表示尚未读取，指标卡显示占位。
@@ -135,6 +138,7 @@ fn device_metric(status: &ProbeStatus) -> MetricCard {
         value: value.to_owned(),
         hint: status.message().to_owned(),
         tone,
+        icon: IconKind::Device,
     }
 }
 
@@ -169,6 +173,7 @@ fn pin_metric(summary: &OverviewSummary) -> MetricCard {
         value: value.to_owned(),
         hint: hint.to_owned(),
         tone,
+        icon: IconKind::Lock,
     }
 }
 
@@ -179,12 +184,14 @@ fn oath_metric(summary: &OverviewSummary) -> MetricCard {
             value: format!("{count} 个"),
             hint: "TOTP / HOTP 账户".to_owned(),
             tone: BadgeTone::Info,
+            icon: IconKind::Oath,
         },
         None => MetricCard {
             title: "OATH 账户".to_owned(),
             value: METRIC_PLACEHOLDER.to_owned(),
             hint: "进入 OATH 页后加载".to_owned(),
             tone: BadgeTone::Neutral,
+            icon: IconKind::Oath,
         },
     }
 }
@@ -196,12 +203,14 @@ fn resident_metric(summary: &OverviewSummary) -> MetricCard {
             value: format!("{count} 条"),
             hint: "Passkey 页加载后更新".to_owned(),
             tone: BadgeTone::Info,
+            icon: IconKind::Passkey,
         },
         None => MetricCard {
             title: "resident 凭据".to_owned(),
             value: METRIC_PLACEHOLDER.to_owned(),
             hint: "进入 Passkey 页后加载".to_owned(),
             tone: BadgeTone::Neutral,
+            icon: IconKind::Passkey,
         },
     }
 }
@@ -346,6 +355,32 @@ mod tests {
             assert_eq!(card.tone, BadgeTone::Neutral);
             assert!(!card.hint.is_empty());
         }
+    }
+
+    #[test]
+    fn overview_cards_use_semantic_icons() {
+        let cards = overview_cards(&DashboardSnapshot::default(), &OverviewSummary::default());
+        assert_eq!(
+            cards.iter().map(|card| card.icon).collect::<Vec<_>>(),
+            [
+                IconKind::Device,
+                IconKind::Lock,
+                IconKind::Oath,
+                IconKind::Passkey,
+            ]
+        );
+        // 图标不随数值/色调变化：三态数据下仍保持同一映射。
+        let summary = OverviewSummary {
+            pin_set: Some(true),
+            pin_retries: Some(0),
+            oath_accounts: Some(3),
+            resident_credentials: Some(2),
+        };
+        let cards = overview_cards(&all_ok_snapshot(), &summary);
+        assert_eq!(cards[0].icon, IconKind::Device);
+        assert_eq!(cards[1].icon, IconKind::Lock);
+        assert_eq!(cards[2].icon, IconKind::Oath);
+        assert_eq!(cards[3].icon, IconKind::Passkey);
     }
 
     #[test]

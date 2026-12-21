@@ -11,6 +11,7 @@
 pub mod app;
 pub mod clock;
 pub mod dashboard;
+pub mod icons;
 pub mod notifications;
 pub mod security;
 pub mod state;

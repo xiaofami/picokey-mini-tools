@@ -1,6 +1,7 @@
 use egui::{self, RichText};
 
 use crate::dashboard::{self, DashboardSnapshot, OverviewSummary, ProbeSource};
+use crate::icons::{self, IconKind};
 use crate::notifications::{NotificationRing, NotifyLevel};
 use crate::state::SystemClock;
 use crate::theme::{
@@ -111,6 +112,22 @@ impl Workspace {
     }
 }
 
+/// 工作区对应的矢量图标：侧栏导航、顶栏面包屑与快捷操作共用同一映射。
+pub fn workspace_icon(workspace: Workspace) -> IconKind {
+    match workspace {
+        Workspace::Dashboard => IconKind::Dashboard,
+        Workspace::DeviceInfo => IconKind::Device,
+        Workspace::PinConfigReset => IconKind::Shield,
+        Workspace::Passkey => IconKind::Passkey,
+        Workspace::Oath => IconKind::Oath,
+        Workspace::PhyLed => IconKind::Led,
+        Workspace::BackupRestoreFlash => IconKind::Backup,
+        Workspace::OfflineAudit => IconKind::Offline,
+        Workspace::Logs => IconKind::Log,
+        Workspace::HelpAbout => IconKind::Help,
+    }
+}
+
 /// 侧栏导航分组（纯数据，便于测试不变量）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NavGroup {
@@ -145,6 +162,55 @@ pub const NAV_GROUPS: [NavGroup; 6] = [
         items: &[Workspace::HelpAbout],
     },
 ];
+
+/// 图标 + 文本的自绘按钮：整块可点，配色复用当前主题的控件视觉，悬停显示提示。
+fn icon_text_button(
+    ui: &mut egui::Ui,
+    kind: IconKind,
+    text: &str,
+    tooltip: &str,
+) -> egui::Response {
+    // 按钮内图标边长与最小高度（与主题的交互尺寸一致）。
+    const ICON_SIZE: f32 = 16.0;
+    const MIN_HEIGHT: f32 = 28.0;
+
+    // 先用占位色排版取得尺寸，真正颜色在拿到响应状态后再回填。
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        egui::FontId::proportional(FONT_BODY),
+        egui::Color32::PLACEHOLDER,
+    );
+    let padding = egui::vec2(SPACING_SM + 2.0, SPACING_XS + 2.0);
+    let size = egui::vec2(
+        padding.x * 2.0 + ICON_SIZE + SPACING_XS + galley.size().x,
+        (padding.y * 2.0 + galley.size().y).max(MIN_HEIGHT),
+    );
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let visuals = ui.style().interact(&response);
+    ui.painter().rect(
+        rect,
+        visuals.corner_radius,
+        visuals.weak_bg_fill,
+        visuals.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+    let icon_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + padding.x + ICON_SIZE / 2.0, rect.center().y),
+        egui::vec2(ICON_SIZE, ICON_SIZE),
+    );
+    icons::paint_icon(ui.painter(), icon_rect, kind, visuals.fg_stroke.color);
+    ui.painter().galley(
+        egui::pos2(
+            icon_rect.right() + SPACING_XS,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        visuals.fg_stroke.color,
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip)
+}
 
 /// 应用状态（可测试）。
 pub struct AppState {
@@ -364,17 +430,22 @@ impl PicoKeyApp {
             .show(ui, |ui| {
                 let tokens = widgets::current_tokens(ui);
                 ui.add_space(SPACING_SM);
-                ui.label(
-                    RichText::new("PicoKey GUI")
-                        .size(FONT_SECTION)
-                        .strong()
-                        .color(tokens.text),
-                );
-                ui.label(
-                    RichText::new("原生 Rust 管理工具")
-                        .size(FONT_CAPTION)
-                        .color(tokens.text_secondary),
-                );
+                ui.horizontal(|ui| {
+                    icons::icon(ui, IconKind::Passkey, 20.0, tokens.accent);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("PicoKey GUI")
+                                .size(FONT_SECTION)
+                                .strong()
+                                .color(tokens.text),
+                        );
+                        ui.label(
+                            RichText::new("原生 Rust 管理工具")
+                                .size(FONT_CAPTION)
+                                .color(tokens.text_secondary),
+                        );
+                    });
+                });
                 let (real, total) = self.backend_counts();
                 if self.deps.demo {
                     widgets::badge(ui, "演示后端：不连接真实设备", BadgeTone::Warning);
@@ -402,8 +473,13 @@ impl PicoKeyApp {
                     ui.add_space(SPACING_XS);
                     for workspace in group.items {
                         let selected = self.state.active == *workspace;
-                        if widgets::nav_item(ui, workspace.icon(), workspace.label(), selected)
-                            .clicked()
+                        if widgets::nav_item_icon(
+                            ui,
+                            workspace_icon(*workspace),
+                            workspace.label(),
+                            selected,
+                        )
+                        .clicked()
                         {
                             self.state.navigate(*workspace);
                         }
@@ -448,6 +524,8 @@ impl PicoKeyApp {
             let tokens = widgets::current_tokens(ui);
             ui.add_space(SPACING_XS);
             ui.horizontal(|ui| {
+                // 面包屑左侧的当前页图标。
+                icons::icon(ui, workspace_icon(self.state.active), 16.0, tokens.accent);
                 ui.label(
                     RichText::new(self.state.active.group_title())
                         .size(FONT_CAPTION)
@@ -465,11 +543,16 @@ impl PicoKeyApp {
                         .color(tokens.text),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let theme_label = format!("主题：{}（t）", self.state.theme.label());
-                    if ui.button(theme_label).clicked() {
+                    // 图标表示“切换后”的目标主题。
+                    let (theme_icon, theme_tip) = match self.state.theme {
+                        ThemeMode::Dark => (IconKind::Sun, "切换到浅色主题（t）"),
+                        ThemeMode::Light => (IconKind::Moon, "切换到深色主题（t）"),
+                    };
+                    if icon_text_button(ui, theme_icon, "主题", theme_tip).clicked() {
                         self.toggle_theme(&ctx);
                     }
-                    if ui.button("刷新（r）").clicked() {
+                    if icon_text_button(ui, IconKind::Refresh, "刷新", "刷新当前页（r）").clicked()
+                    {
                         self.refresh_current();
                     }
                 });
@@ -503,7 +586,7 @@ impl PicoKeyApp {
                     } else {
                         BadgeTone::Warning
                     };
-                    widgets::badge(ui, &format!("后端 {real} / {total}"), tone);
+                    widgets::badge_dot(ui, &format!("后端 {real} / {total}"), tone);
                     if !self.state.status.right.is_empty() {
                         ui.label(
                             RichText::new(&self.state.status.right)
@@ -579,7 +662,8 @@ impl PicoKeyApp {
 
     fn render_dashboard(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if ui.button("刷新（r）").clicked() {
+            if icon_text_button(ui, IconKind::Refresh, "刷新", "重新探测仪表盘（r）").clicked()
+            {
                 self.state.refresh_dashboard(self.probe.as_ref());
             }
             ui.label(RichText::new("探测失败会隔离显示，不影响其他项目。").weak());
@@ -591,12 +675,19 @@ impl PicoKeyApp {
         let cards = dashboard::overview_cards(&self.state.dashboard, &summary);
         ui.horizontal_wrapped(|ui| {
             for card in &cards {
-                widgets::metric_card(ui, &card.title, &card.value, &card.hint, card.tone);
+                widgets::metric_card_icon(
+                    ui,
+                    card.icon,
+                    &card.title,
+                    &card.value,
+                    &card.hint,
+                    card.tone,
+                );
             }
         });
 
         ui.add_space(SPACING_MD);
-        widgets::section_header(ui, "快捷操作", "跳转到常用页面");
+        widgets::section_header_icon(ui, IconKind::ChevronRight, "快捷操作", "跳转到常用页面");
         ui.add_space(SPACING_SM);
         ui.horizontal_wrapped(|ui| {
             for workspace in [
@@ -606,9 +697,13 @@ impl PicoKeyApp {
                 Workspace::Oath,
                 Workspace::BackupRestoreFlash,
             ] {
-                if ui
-                    .button(format!("{} {}", workspace.icon(), workspace.label()))
-                    .clicked()
+                if icon_text_button(
+                    ui,
+                    workspace_icon(workspace),
+                    workspace.label(),
+                    workspace.description(),
+                )
+                .clicked()
                 {
                     self.state.navigate(workspace);
                 }
@@ -616,13 +711,18 @@ impl PicoKeyApp {
         });
 
         ui.add_space(SPACING_MD);
-        widgets::section_header(ui, "后端探测", "失败会隔离显示，不影响其他项目");
+        widgets::section_header_icon(
+            ui,
+            IconKind::Search,
+            "后端探测",
+            "失败会隔离显示，不影响其他项目",
+        );
         ui.add_space(SPACING_SM);
         let rows = self.state.dashboard.rows();
         widgets::probe_table(ui, &rows);
 
         ui.add_space(SPACING_MD);
-        widgets::section_header(ui, "设备后端", "启动时接线结果");
+        widgets::section_header_icon(ui, IconKind::Usb, "设备后端", "启动时接线结果");
         ui.add_space(SPACING_SM);
         let backends = self.deps.backend_rows();
         let backend_rows: Vec<(&str, &crate::dashboard::ProbeStatus)> = backends
@@ -632,7 +732,12 @@ impl PicoKeyApp {
         widgets::probe_table(ui, &backend_rows);
 
         ui.add_space(SPACING_MD);
-        widgets::section_header(ui, "最近操作", "本次会话内存通知（最新在后）");
+        widgets::section_header_icon(
+            ui,
+            IconKind::Log,
+            "最近操作",
+            "本次会话内存通知（最新在后）",
+        );
         ui.add_space(SPACING_SM);
         let items: Vec<_> = self
             .state
@@ -868,6 +973,41 @@ mod tests {
             assert_eq!(Workspace::from_index(i), ws);
         }
         assert_eq!(Workspace::from_index(999), Workspace::Dashboard);
+    }
+
+    #[test]
+    fn workspace_icons_map_every_workspace() {
+        let expected = [
+            (Workspace::Dashboard, IconKind::Dashboard),
+            (Workspace::DeviceInfo, IconKind::Device),
+            (Workspace::PinConfigReset, IconKind::Shield),
+            (Workspace::Passkey, IconKind::Passkey),
+            (Workspace::Oath, IconKind::Oath),
+            (Workspace::PhyLed, IconKind::Led),
+            (Workspace::BackupRestoreFlash, IconKind::Backup),
+            (Workspace::OfflineAudit, IconKind::Offline),
+            (Workspace::Logs, IconKind::Log),
+            (Workspace::HelpAbout, IconKind::Help),
+        ];
+        for (workspace, kind) in expected {
+            assert_eq!(workspace_icon(workspace), kind, "{workspace:?}");
+        }
+        // 10 个工作区各有不同图标，侧栏不会出现重复。
+        let unique: std::collections::HashSet<IconKind> =
+            Workspace::ALL.iter().map(|w| workspace_icon(*w)).collect();
+        assert_eq!(unique.len(), Workspace::ALL.len());
+    }
+
+    #[test]
+    fn icon_text_button_renders_icon_and_label() {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx, ThemeMode::Dark);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            icon_text_button(ui, IconKind::Refresh, "刷新", "提示");
+        });
+        // epaint 的 Drop 断言要求处理纹理增量。
+        output.textures_delta.clear();
+        assert!(!output.shapes.is_empty(), "按钮应绘制背景、图标与文字");
     }
 
     #[test]

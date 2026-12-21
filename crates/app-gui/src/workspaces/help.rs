@@ -1,11 +1,13 @@
 //! 帮助 / 关于工作区：快捷键、工作区说明、版本与构建信息、安全须知。
 
+use crate::icons::IconKind;
 use crate::widgets;
 
 /// 一个帮助区块。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelpSection {
     pub title: &'static str,
+    pub icon: IconKind,
     pub items: Vec<(&'static str, &'static str)>,
 }
 
@@ -14,6 +16,7 @@ pub fn sections() -> Vec<HelpSection> {
     vec![
         HelpSection {
             title: "全局快捷键",
+            icon: IconKind::Help,
             items: vec![
                 ("r", "刷新当前页"),
                 ("t", "切换深浅主题"),
@@ -23,6 +26,7 @@ pub fn sections() -> Vec<HelpSection> {
         },
         HelpSection {
             title: "工作区",
+            icon: IconKind::Dashboard,
             items: vec![
                 ("仪表盘", "概览指标卡、后端状态与快捷入口"),
                 ("设备信息", "picokey info 全量字段、可折叠分组与复制"),
@@ -73,7 +77,7 @@ pub fn build_info() -> Vec<(&'static str, String)> {
 
 /// 渲染帮助页。
 pub fn ui(ui: &mut egui::Ui) {
-    widgets::card(ui, "help-about", "ℹ", "PicoKey GUI", |ui| {
+    widgets::card_icon(ui, "help-about", IconKind::Help, "PicoKey GUI", |ui| {
         let rows: Vec<(String, String)> = build_info()
             .into_iter()
             .map(|(key, value)| (key.to_owned(), value))
@@ -84,7 +88,7 @@ pub fn ui(ui: &mut egui::Ui) {
 
     for section in sections() {
         ui.add_space(8.0);
-        widgets::card(ui, section.title, "📘", section.title, |ui| {
+        widgets::card_icon(ui, section.title, section.icon, section.title, |ui| {
             egui::Grid::new(format!("help-{}", section.title))
                 .num_columns(2)
                 .striped(true)
@@ -99,7 +103,7 @@ pub fn ui(ui: &mut egui::Ui) {
     }
 
     ui.add_space(8.0);
-    widgets::card(ui, "help-security", "🛡", "安全说明", |ui| {
+    widgets::card_icon(ui, "help-security", IconKind::Shield, "安全说明", |ui| {
         for note in security_notes() {
             ui.label(format!("• {note}"));
         }
@@ -124,6 +128,18 @@ mod tests {
         assert!(workspaces.iter().any(|(name, _)| *name == "帮助 / 关于"));
         let shortcuts = &sections[0].items;
         assert!(shortcuts.iter().any(|(key, _)| *key == "q"));
+    }
+
+    #[test]
+    fn help_sections_carry_distinct_icons() {
+        let sections = sections();
+        assert_eq!(sections[0].icon, IconKind::Help);
+        assert_eq!(sections[1].icon, IconKind::Dashboard);
+        for (i, a) in sections.iter().enumerate() {
+            for b in &sections[i + 1..] {
+                assert_ne!(a.icon, b.icon, "帮助分组图标应互不相同");
+            }
+        }
     }
 
     #[test]

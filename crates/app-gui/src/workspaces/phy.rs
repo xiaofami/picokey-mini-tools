@@ -12,6 +12,7 @@ use core_phy::{
     REBOOT_PROMPT, WRITE_OK_PROMPT, WRITE_TOUCH_PROMPT,
 };
 
+use crate::icons::IconKind;
 use crate::state::{ConfirmGate, ConfirmKind, Confirmed};
 use crate::theme::{SPACING_LG, SPACING_MD, SPACING_SM};
 use crate::widgets;
@@ -240,6 +241,8 @@ impl PhyWorkspace {
 
 pub fn ui(state: &mut PhyWorkspace, backend: &mut dyn PhyBackend, ui: &mut egui::Ui) {
     widgets::toolbar(ui, |ui| {
+        let t = widgets::current_tokens(ui);
+        crate::icons::icon(ui, IconKind::Refresh, 16.0, t.text_secondary);
         if ui.button("读取 EF_PHY").clicked() {
             if let Err(error) = state.read(backend) {
                 state.status = error;
@@ -250,7 +253,7 @@ pub fn ui(state: &mut PhyWorkspace, backend: &mut dyn PhyBackend, ui: &mut egui:
 
     if let Some(description) = &state.description {
         ui.add_space(SPACING_MD);
-        widgets::card(ui, "phy-fields", "🧩", "EF_PHY 字段", |ui| {
+        widgets::card_icon(ui, "phy-fields", IconKind::Led, "EF_PHY 字段", |ui| {
             egui::Grid::new("phy-fields-grid")
                 .num_columns(3)
                 .striped(true)
@@ -271,7 +274,7 @@ pub fn ui(state: &mut PhyWorkspace, backend: &mut dyn PhyBackend, ui: &mut egui:
     }
 
     ui.add_space(SPACING_MD);
-    widgets::card(ui, "phy-edit", "✏️", "修改字段", |ui| {
+    widgets::card_icon(ui, "phy-edit", IconKind::Led, "修改字段", |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label("LED 亮度");
             ui.add(egui::TextEdit::singleline(&mut state.brightness).desired_width(48.0));
@@ -323,7 +326,7 @@ pub fn ui(state: &mut PhyWorkspace, backend: &mut dyn PhyBackend, ui: &mut egui:
     });
 
     ui.add_space(SPACING_MD);
-    widgets::card(ui, "phy-control", "🎛", "设备控制", |ui| {
+    widgets::card_icon(ui, "phy-control", IconKind::Device, "设备控制", |ui| {
         ui.horizontal_wrapped(|ui| {
             if ui.button("重启设备").clicked() {
                 if let Err(error) = state.reboot(backend) {

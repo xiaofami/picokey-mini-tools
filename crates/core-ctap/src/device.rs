@@ -1026,8 +1026,18 @@ pub fn parse_authenticator_info(value: &Value) -> Result<AuthenticatorInfo> {
     }
     if let Some(items) = map_get_array(value, 10) {
         for item in items {
-            let alg = map_get_int(item, 2).unwrap_or_default();
-            let key_type = map_get_text(item, 1).unwrap_or("unknown").to_string();
+            // 真机固件（pico-fido）与 python-fido2 的 algorithms 项使用 COSE
+            // 文本键 {"alg": -7, "type": "public-key"}；旧 fixture 用整数键
+            // 1=type / 2=alg。文本键优先，整数键回退兼容，避免 alg=0/type=unknown。
+            let alg = entity_field(item, "alg", 2)
+                .and_then(|v| match v {
+                    Value::Integer(n) => i64::try_from(*n).ok(),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let key_type = entity_text(item, "type", 1)
+                .unwrap_or("unknown")
+                .to_string();
             info.algorithms.push(CoseAlgorithm { alg, key_type });
         }
     }
@@ -1660,6 +1670,34 @@ mod tests {
             (30, bytes(&[9])),
             (31, Value::Array(vec![unsigned(2), unsigned(3)])),
         ])
+    }
+
+    #[test]
+    fn parse_get_info_algorithms_with_cose_text_keys() {
+        // 真机固件（pico-fido 8.2）按 CTAP2.1 §6.4 用 COSE 文本键返回算法。
+        let entry = |alg: i64| {
+            Value::Map(vec![
+                (Value::Text("alg".into()), integer(alg)),
+                (Value::Text("type".into()), Value::Text("public-key".into())),
+            ])
+        };
+        let value = cbor_map(vec![(10, Value::Array(vec![entry(-7), entry(-35)]))]);
+        let info = parse_authenticator_info(&value).unwrap();
+        assert_eq!(
+            info.algorithms,
+            vec![
+                CoseAlgorithm {
+                    alg: -7,
+                    key_type: "public-key".into()
+                },
+                CoseAlgorithm {
+                    alg: -35,
+                    key_type: "public-key".into()
+                },
+            ]
+        );
+        assert_eq!(info.algorithms[0].name(), "ES256 (P-256)");
+        assert_eq!(info.algorithms[1].name(), "ES384 (P-384)");
     }
 
     #[test]

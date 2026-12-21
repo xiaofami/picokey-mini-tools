@@ -11,6 +11,7 @@ use core_backup::picotool::{
     wait_for_bootsel, BootselDevice, BootselWait, PicotoolError, PicotoolRunner, BOOTSEL_HINT,
 };
 
+use crate::icons::IconKind;
 use crate::notifications::{NotificationRing, NotifyLevel};
 use crate::state::{ConfirmGate, ConfirmKind, Confirmed, Task, TaskUpdate};
 use crate::widgets::{self, BadgeTone, ProgressState};
@@ -450,6 +451,16 @@ fn step_bar(ui: &mut egui::Ui, step: WizardStep) {
     });
 }
 
+/// 通知级别的语义色调（消息列表的圆点徽章）。
+fn message_tone(level: NotifyLevel) -> BadgeTone {
+    match level {
+        NotifyLevel::Info => BadgeTone::Info,
+        NotifyLevel::Success => BadgeTone::Success,
+        NotifyLevel::Warn => BadgeTone::Warning,
+        NotifyLevel::Error => BadgeTone::Danger,
+    }
+}
+
 /// 备份/恢复/刷机页面。
 ///
 /// `runner` 由应用注入；`enabled=false`（演示后端）时禁用会写真实文件的操作。
@@ -462,6 +473,8 @@ pub fn ui(
     state.poll();
 
     ui.horizontal(|ui| {
+        let t = widgets::current_tokens(ui);
+        crate::icons::icon(ui, IconKind::Backup, 16.0, t.accent);
         for mode in [
             BackupMode::Backup,
             BackupMode::Restore,
@@ -483,7 +496,7 @@ pub fn ui(
     }
 
     ui.add_space(6.0);
-    widgets::card(ui, "backup-bootsel", "🔌", "BOOTSEL 提示", |ui| {
+    widgets::card_icon(ui, "backup-bootsel", IconKind::Usb, "BOOTSEL 提示", |ui| {
         ui.label("1. 拔下设备  2. 按住 BOOTSEL/BOOT  3. 插上 USB  4. 出现 RPI-RP2 后松开");
         ui.label(egui::RichText::new(BOOTSEL_HINT).weak());
         if let Some(hint) = &state.bootsel_hint {
@@ -492,7 +505,11 @@ pub fn ui(
     });
 
     ui.add_space(6.0);
-    ui.label(egui::RichText::new(state.mode.path_label()).strong());
+    ui.horizontal(|ui| {
+        let t = widgets::current_tokens(ui);
+        crate::icons::icon(ui, IconKind::Export, 16.0, t.text_secondary);
+        ui.label(egui::RichText::new(state.mode.path_label()).strong());
+    });
     match state.mode {
         BackupMode::Backup => {
             ui.add(
@@ -543,7 +560,10 @@ pub fn ui(
             .max_height(160.0)
             .show(ui, |ui| {
                 for message in state.messages.items() {
-                    ui.label(&message.message);
+                    ui.horizontal(|ui| {
+                        widgets::badge_dot(ui, message.level.label(), message_tone(message.level));
+                        ui.label(&message.message);
+                    });
                 }
             });
     }
@@ -551,11 +571,17 @@ pub fn ui(
     let rows = state.result_rows();
     if !rows.is_empty() {
         ui.add_space(6.0);
-        widgets::card(ui, "backup-results", "📦", "备份结果", |ui| {
-            widgets::badge(ui, "已完成", BadgeTone::Success);
-            ui.add_space(4.0);
-            widgets::kv_grid(ui, "backup-results-grid", &rows);
-        });
+        widgets::card_icon(
+            ui,
+            "backup-results",
+            IconKind::Backup,
+            "备份结果",
+            |ui| {
+                widgets::badge_dot(ui, "已完成", BadgeTone::Success);
+                ui.add_space(4.0);
+                widgets::kv_grid(ui, "backup-results-grid", &rows);
+            },
+        );
     }
 
     // 备份完成后设备仍停在 BOOTSEL：提供手动重启（演示后端禁用）。
@@ -598,6 +624,25 @@ pub fn ui(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn message_tones_follow_notify_levels() {
+        assert_eq!(message_tone(NotifyLevel::Info), BadgeTone::Info);
+        assert_eq!(message_tone(NotifyLevel::Success), BadgeTone::Success);
+        assert_eq!(message_tone(NotifyLevel::Warn), BadgeTone::Warning);
+        assert_eq!(message_tone(NotifyLevel::Error), BadgeTone::Danger);
+        let tones = [
+            message_tone(NotifyLevel::Info),
+            message_tone(NotifyLevel::Success),
+            message_tone(NotifyLevel::Warn),
+            message_tone(NotifyLevel::Error),
+        ];
+        for (i, a) in tones.iter().enumerate() {
+            for b in &tones[i + 1..] {
+                assert_ne!(a, b, "不同级别应使用不同色调");
+            }
+        }
+    }
 
     #[test]
     fn step_states_follow_wizard_phase() {

@@ -12,6 +12,7 @@ use core_ctap::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::icons::IconKind;
 use crate::state::{ConfirmGate, ConfirmKind, Confirmed, SecretInput};
 use crate::widgets::BadgeTone;
 
@@ -146,6 +147,15 @@ impl SecurityTab {
             Self::Pin => "PIN 管理",
             Self::Config => "策略配置",
             Self::Danger => "危险操作",
+        }
+    }
+
+    /// 页签图标：PIN→锁、策略→盾牌、危险→圆叉。
+    pub fn icon(self) -> IconKind {
+        match self {
+            Self::Pin => IconKind::Lock,
+            Self::Config => IconKind::Shield,
+            Self::Danger => IconKind::Danger,
         }
     }
 }
@@ -1003,7 +1013,7 @@ fn yes_no(value: bool) -> String {
 /// 入口签名保持不变（`app.rs` 的路由不需要改）；状态与确认框在入口统一处理，
 /// 子页只负责自己的表单。
 pub fn ui_pin_config(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
+    crate::widgets::toolbar(ui, |ui| {
         if ui.button("刷新设备信息").clicked() {
             if let Err(error) = state.refresh(device) {
                 state.status = error;
@@ -1032,11 +1042,15 @@ pub fn ui_pin_config(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mu
     }
 }
 
-/// 页签栏：三个子页，当前页高亮。
+/// 页签栏：三个子页，图标 + 标题，当前页高亮。
 fn security_tab_bar(state: &mut CtapWorkspace, ui: &mut egui::Ui) {
+    let t = crate::widgets::current_tokens(ui);
     ui.horizontal(|ui| {
         for tab in SecurityTab::ALL {
-            if ui.selectable_label(state.tab == tab, tab.label()).clicked() {
+            let selected = state.tab == tab;
+            let color = if selected { t.accent } else { t.text_secondary };
+            crate::icons::icon(ui, tab.icon(), 16.0, color);
+            if ui.selectable_label(selected, tab.label()).clicked() {
                 state.tab = tab;
             }
         }
@@ -1057,21 +1071,21 @@ fn retries_tone(retries: u8) -> BadgeTone {
 
 /// PIN 管理页：状态卡（已设置/重试/锁定/长度/策略）+ 设置或修改 PIN 表单。
 fn ui_pin_tab(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut egui::Ui) {
-    crate::widgets::card(ui, "ctap-pin-status", "🔑", "PIN 状态", |ui| {
+    crate::widgets::card_icon(ui, "ctap-pin-status", IconKind::Lock, "PIN 状态", |ui| {
         ui.horizontal_wrapped(|ui| {
             if state.pin_set() {
-                crate::widgets::badge(ui, "已设置", BadgeTone::Success);
+                crate::widgets::badge_dot(ui, "已设置", BadgeTone::Success);
             } else {
-                crate::widgets::badge(ui, "未设置", BadgeTone::Neutral);
+                crate::widgets::badge_dot(ui, "未设置", BadgeTone::Neutral);
             }
             if let Some(retries) = state.retries {
-                crate::widgets::badge(
+                crate::widgets::badge_dot(
                     ui,
                     &format!("剩余重试 {} 次", retries.retries),
                     retries_tone(retries.retries),
                 );
                 if retries.power_cycle_state.is_some() {
-                    crate::widgets::badge(ui, "已锁定：需断电重启", BadgeTone::Danger);
+                    crate::widgets::badge_dot(ui, "已锁定：需断电重启", BadgeTone::Danger);
                 }
             }
         });
@@ -1082,7 +1096,7 @@ fn ui_pin_tab(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut egui:
 
     ui.add_space(8.0);
     if state.pin_set() {
-        crate::widgets::card(ui, "ctap-pin-change", "🔒", "修改 PIN", |ui| {
+        crate::widgets::card_icon(ui, "ctap-pin-change", IconKind::Lock, "修改 PIN", |ui| {
             super::secret_field(ui, "当前 PIN", &mut state.pin, "当前 PIN");
             super::secret_field(ui, "新 PIN", &mut state.new_pin, "新 PIN");
             super::secret_field(ui, "确认新 PIN", &mut state.confirm_pin, "再次输入新 PIN");
@@ -1096,7 +1110,7 @@ fn ui_pin_tab(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut egui:
             }
         });
     } else {
-        crate::widgets::card(ui, "ctap-pin-set", "🔐", "设置 PIN", |ui| {
+        crate::widgets::card_icon(ui, "ctap-pin-set", IconKind::Lock, "设置 PIN", |ui| {
             super::secret_field(ui, "新 PIN", &mut state.new_pin, "新 PIN");
             super::secret_field(ui, "确认 PIN", &mut state.confirm_pin, "再次输入 PIN");
             let (min, max) = pin_length_range(state.info.as_ref());
@@ -1122,10 +1136,10 @@ fn ui_config_tab(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut eg
     match &state.info {
         Some(info) => {
             let rows = config_rows(info);
-            crate::widgets::card(
+            crate::widgets::card_icon(
                 ui,
                 "ctap-config-readonly",
-                "🧾",
+                IconKind::Shield,
                 "只读配置（getInfo）",
                 |ui| {
                     ui.label(
@@ -1142,10 +1156,10 @@ fn ui_config_tab(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut eg
     }
 
     ui.add_space(8.0);
-    crate::widgets::card(
+    crate::widgets::card_icon(
         ui,
         "ctap-config-write",
-        "🛠",
+        IconKind::Shield,
         "可修改项（需要 PIN）",
         |ui| {
             super::secret_field(ui, "PIN", &mut state.pin, "配置操作需要 PIN");
@@ -1207,7 +1221,9 @@ fn ui_danger_tab(state: &mut CtapWorkspace, ui: &mut egui::Ui) {
 
 /// resident passkey 列表/搜索/删除页面。
 pub fn ui_passkey(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut egui::Ui) {
+    let t = crate::widgets::current_tokens(ui);
     ui.horizontal(|ui| {
+        crate::icons::icon(ui, IconKind::Lock, 16.0, t.text_secondary);
         ui.label("PIN");
         let visible = state.pin.visible();
         ui.add(
@@ -1223,6 +1239,7 @@ pub fn ui_passkey(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut e
         }
     });
     ui.horizontal(|ui| {
+        crate::icons::icon(ui, IconKind::Search, 16.0, t.text_secondary);
         ui.label("RP 过滤");
         ui.add(egui::TextEdit::singleline(&mut state.rp_filter).hint_text("留空=全部"));
         if ui.button("加载").clicked() {
@@ -1250,9 +1267,9 @@ pub fn ui_passkey(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut e
     ui.add_space(6.0);
     if let Some(metadata) = state.metadata {
         ui.horizontal_wrapped(|ui| {
-            crate::widgets::badge(ui, &metadata_summary(&metadata), BadgeTone::Info);
+            crate::widgets::badge_dot(ui, &metadata_summary(&metadata), BadgeTone::Info);
             if metadata.remaining_count == Some(0) {
-                crate::widgets::badge(ui, "已满：需先删除凭据", BadgeTone::Warning);
+                crate::widgets::badge_dot(ui, "已满：需先删除凭据", BadgeTone::Warning);
             }
         });
     }
@@ -1284,6 +1301,7 @@ pub fn ui_passkey(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut e
 
 /// 树形视图：`RP（rp_id / 名称） → 各凭据`，每个 RP 节点可折叠。
 fn ui_passkey_tree(state: &mut CtapWorkspace, ui: &mut egui::Ui) {
+    let t = crate::widgets::current_tokens(ui);
     let groups = state.rp_groups();
     let mut toggled_rp = None;
     let mut clicked_row = None;
@@ -1291,7 +1309,6 @@ fn ui_passkey_tree(state: &mut CtapWorkspace, ui: &mut egui::Ui) {
 
     for group in &groups {
         let collapsed = state.tree.is_collapsed(&group.rp_id);
-        let arrow = if collapsed { "▸" } else { "▾" };
         let name = group
             .rp_name
             .as_deref()
@@ -1303,8 +1320,14 @@ fn ui_passkey_tree(state: &mut CtapWorkspace, ui: &mut egui::Ui) {
         } else {
             format!("{} 个凭据", group.rows.len())
         };
-        let title = format!("{arrow} {}{name} · {count}", group.rp_id);
+        let title = format!("{}{name} · {count}", group.rp_id);
         ui.horizontal(|ui| {
+            let chevron = if collapsed {
+                IconKind::ChevronRight
+            } else {
+                IconKind::ChevronDown
+            };
+            crate::icons::icon(ui, chevron, 14.0, t.text_secondary);
             if ui
                 .selectable_label(false, egui::RichText::new(title).strong())
                 .clicked()
@@ -1312,7 +1335,7 @@ fn ui_passkey_tree(state: &mut CtapWorkspace, ui: &mut egui::Ui) {
                 toggled_rp = Some(group.rp_id.clone());
             }
             if let Some(code) = group.error {
-                crate::widgets::badge(ui, &rp_error_label(code), BadgeTone::Warning);
+                crate::widgets::badge_dot(ui, &rp_error_label(code), BadgeTone::Warning);
             }
         });
         if collapsed {
@@ -1446,96 +1469,108 @@ fn ui_passkey_table(state: &mut CtapWorkspace, ui: &mut egui::Ui) {
 /// 详情面板：可折叠，默认展开；选中新行时自动展开。
 fn ui_passkey_detail(state: &mut CtapWorkspace, ui: &mut egui::Ui) {
     ui.add_space(8.0);
-    ui.separator();
     let selected = state.selected_row().cloned();
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Passkey 详情").strong());
-        if selected.is_some() {
-            let toggle = if state.detail_open {
-                "收起"
-            } else {
-                "展开"
+    crate::widgets::card_icon(
+        ui,
+        "ctap-passkey-detail",
+        IconKind::Passkey,
+        "Passkey 详情",
+        |ui| {
+            if selected.is_some() {
+                let toggle = if state.detail_open {
+                    "收起"
+                } else {
+                    "展开"
+                };
+                if ui.small_button(toggle).clicked() {
+                    state.toggle_detail();
+                }
+            }
+            if !state.detail_open {
+                return;
+            }
+            let Some(row) = selected else {
+                ui.label(egui::RichText::new("点击树形/表格中的凭据查看完整信息").weak());
+                return;
             };
-            if ui.small_button(toggle).clicked() {
-                state.toggle_detail();
-            }
-        }
-    });
-    if !state.detail_open {
-        return;
-    }
-    let Some(row) = selected else {
-        ui.label(egui::RichText::new("点击树形/表格中的凭据查看完整信息").weak());
-        return;
-    };
-    egui::Grid::new("ctap-resident-detail")
-        .num_columns(2)
-        .striped(true)
-        .show(ui, |ui| {
-            let fields = [
-                ("RP ID", row.rp_id.clone()),
-                (
-                    "RP 名称",
-                    row.rp_name.clone().unwrap_or_else(|| "-".to_owned()),
-                ),
-                ("rpIdHash", row.rp_id_hash_display().to_owned()),
-                (
-                    "用户名",
-                    row.user_name.clone().unwrap_or_else(|| "-".to_owned()),
-                ),
-                (
-                    "显示名",
-                    row.user_display_name
-                        .clone()
-                        .unwrap_or_else(|| "-".to_owned()),
-                ),
-                ("用户 ID", row.user_id_display().to_owned()),
-                ("credProtect", row.cred_protect_display()),
-                ("largeBlobKey", row.large_blob_key_label().to_owned()),
-                ("第三方支付", row.third_party_payment_label().to_owned()),
-            ];
-            for (key, value) in fields {
-                ui.label(egui::RichText::new(key).strong());
-                ui.label(value);
-                ui.end_row();
-            }
-        });
-    ui.horizontal(|ui| {
-        if ui.button("复制凭据 ID").clicked() {
-            if let Some(hex) = state.copy_selected_credential_id() {
-                ui.ctx().copy_text(hex);
-            }
-        }
-        if state.copied_selected() {
-            ui.label(egui::RichText::new("已复制").weak());
-        }
-    });
-    ui.label(egui::RichText::new("凭据 ID（完整）").strong());
-    ui.add(egui::Label::new(egui::RichText::new(&row.credential_id_hex).monospace()).wrap());
+            egui::Grid::new("ctap-resident-detail")
+                .num_columns(2)
+                .striped(true)
+                .show(ui, |ui| {
+                    let fields = [
+                        ("RP ID", row.rp_id.clone()),
+                        (
+                            "RP 名称",
+                            row.rp_name.clone().unwrap_or_else(|| "-".to_owned()),
+                        ),
+                        ("rpIdHash", row.rp_id_hash_display().to_owned()),
+                        (
+                            "用户名",
+                            row.user_name.clone().unwrap_or_else(|| "-".to_owned()),
+                        ),
+                        (
+                            "显示名",
+                            row.user_display_name
+                                .clone()
+                                .unwrap_or_else(|| "-".to_owned()),
+                        ),
+                        ("用户 ID", row.user_id_display().to_owned()),
+                        ("credProtect", row.cred_protect_display()),
+                        ("largeBlobKey", row.large_blob_key_label().to_owned()),
+                        ("第三方支付", row.third_party_payment_label().to_owned()),
+                    ];
+                    for (key, value) in fields {
+                        ui.label(egui::RichText::new(key).strong());
+                        ui.label(value);
+                        ui.end_row();
+                    }
+                });
+            ui.horizontal(|ui| {
+                if ui.button("复制凭据 ID").clicked() {
+                    if let Some(hex) = state.copy_selected_credential_id() {
+                        ui.ctx().copy_text(hex);
+                    }
+                }
+                if state.copied_selected() {
+                    crate::widgets::badge_dot(ui, "已复制", BadgeTone::Success);
+                }
+            });
+            ui.label(egui::RichText::new("凭据 ID（完整）").strong());
+            ui.add(
+                egui::Label::new(egui::RichText::new(&row.credential_id_hex).monospace()).wrap(),
+            );
+        },
+    );
 }
 
 /// 导出面板：路径输入 + JSON/CSV 按钮；只导出非敏感元数据。
 fn ui_passkey_export(state: &mut CtapWorkspace, ui: &mut egui::Ui) {
     ui.add_space(8.0);
-    ui.separator();
-    ui.label(egui::RichText::new("导出元数据").strong());
-    ui.horizontal(|ui| {
-        ui.label("文件路径");
-        ui.add(
-            egui::TextEdit::singleline(&mut state.export_path)
-                .hint_text("/home/user/passkeys.json")
-                .desired_width(360.0),
-        );
-    });
-    ui.horizontal(|ui| {
-        if ui.button("导出 JSON").clicked() {
-            state.request_export(ExportFormat::Json);
-        }
-        if ui.button("导出 CSV").clicked() {
-            state.request_export(ExportFormat::Csv);
-        }
-        ui.label(egui::RichText::new("仅公开元数据：不含 PIN、私钥或 secret。").weak());
-    });
+    crate::widgets::card_icon(
+        ui,
+        "ctap-export",
+        IconKind::Export,
+        "导出元数据",
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.label("文件路径");
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.export_path)
+                        .hint_text("/home/user/passkeys.json")
+                        .desired_width(360.0),
+                );
+            });
+            ui.horizontal(|ui| {
+                if ui.button("导出 JSON").clicked() {
+                    state.request_export(ExportFormat::Json);
+                }
+                if ui.button("导出 CSV").clicked() {
+                    state.request_export(ExportFormat::Csv);
+                }
+                ui.label(egui::RichText::new("仅公开元数据：不含 PIN、私钥或 secret。").weak());
+            });
+        },
+    );
 }
 
 #[cfg(test)]
@@ -1711,6 +1746,16 @@ mod tests {
         assert!(labels.contains("PIN 管理"));
         assert!(labels.contains("策略配置"));
         assert!(labels.contains("危险操作"));
+    }
+
+    #[test]
+    fn security_tab_icons_are_semantic_and_distinct() {
+        assert_eq!(SecurityTab::Pin.icon(), IconKind::Lock);
+        assert_eq!(SecurityTab::Config.icon(), IconKind::Shield);
+        assert_eq!(SecurityTab::Danger.icon(), IconKind::Danger);
+        assert_ne!(SecurityTab::Pin.icon(), SecurityTab::Config.icon());
+        assert_ne!(SecurityTab::Pin.icon(), SecurityTab::Danger.icon());
+        assert_ne!(SecurityTab::Config.icon(), SecurityTab::Danger.icon());
     }
 
     // -- 策略配置 -----------------------------------------------------------

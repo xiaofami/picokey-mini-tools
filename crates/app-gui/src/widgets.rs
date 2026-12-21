@@ -7,6 +7,7 @@
 use egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Shadow, Stroke};
 
 use crate::dashboard::ProbeStatus;
+use crate::icons::{self, IconKind};
 use crate::notifications::{Notification, NotifyLevel};
 use crate::theme::{
     self, DesignTokens, ThemeMode, FONT_BODY, FONT_CAPTION, FONT_MONO, FONT_SECTION, FONT_TITLE,
@@ -267,6 +268,205 @@ pub fn nav_item(ui: &mut egui::Ui, icon: &str, text: &str, selected: bool) -> eg
     }
 
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+// ---------------------------------------------------------------------------
+// 带矢量图标的组件
+// ---------------------------------------------------------------------------
+
+/// 导航行高度（逻辑像素）。
+pub const NAV_ITEM_HEIGHT: f32 = 32.0;
+/// 导航图标尺寸（逻辑像素）。
+pub const NAV_ICON_SIZE: f32 = 18.0;
+/// 选中态左侧强调条宽度（逻辑像素）。
+pub const NAV_ACCENT_BAR_WIDTH: f32 = 3.0;
+/// 行内图标尺寸（与分区标题/正文视觉对齐）。
+pub const ICON_INLINE_SIZE: f32 = 18.0;
+/// 指标卡图标尺寸。
+pub const ICON_METRIC_SIZE: f32 = 16.0;
+/// 圆点徽章中圆点的直径（逻辑像素）。
+pub const BADGE_DOT_DIAMETER: f32 = 6.0;
+
+/// 导航行的图标/文字颜色：选中时图标用强调色，未选中用次要文字色。
+pub fn nav_item_icon_colors(t: DesignTokens, selected: bool) -> (Color32, Color32) {
+    if selected {
+        (t.accent, t.text)
+    } else {
+        (t.text_secondary, t.text_secondary)
+    }
+}
+
+/// 导航行内部布局：图标矩形与文字起点。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NavItemLayout {
+    pub icon: egui::Rect,
+    pub text_x: f32,
+}
+
+/// 计算导航行内部布局：图标垂直居中，左内边距与图标/文字间距均取设计令牌。
+pub fn nav_item_icon_layout(rect: egui::Rect) -> NavItemLayout {
+    let icon = egui::Rect::from_center_size(
+        egui::pos2(
+            rect.left() + SPACING_MD + NAV_ICON_SIZE / 2.0,
+            rect.center().y,
+        ),
+        egui::vec2(NAV_ICON_SIZE, NAV_ICON_SIZE),
+    );
+    NavItemLayout {
+        icon,
+        text_x: icon.right() + SPACING_SM,
+    }
+}
+
+/// 导航项（矢量图标版）：整行可点，选中态背景 + 左侧强调条 + 强调色图标。
+///
+/// 与 [`nav_item`] 行为一致，只是图标改为 [`IconKind`] 自绘图标。
+pub fn nav_item_icon(
+    ui: &mut egui::Ui,
+    kind: IconKind,
+    text: &str,
+    selected: bool,
+) -> egui::Response {
+    let t = current_tokens(ui);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), NAV_ITEM_HEIGHT),
+        egui::Sense::click(),
+    );
+
+    let radius = CornerRadius::same(RADIUS_BUTTON);
+    if selected {
+        ui.painter()
+            .rect_filled(rect, radius, t.accent_surface(0.20));
+        let bar = egui::Rect::from_min_size(
+            egui::pos2(rect.left(), rect.top() + SPACING_XS),
+            egui::vec2(NAV_ACCENT_BAR_WIDTH, rect.height() - 2.0 * SPACING_XS),
+        );
+        ui.painter()
+            .rect_filled(bar, CornerRadius::same(2), t.accent);
+    } else if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, radius, t.accent_surface(0.10));
+    }
+
+    let (icon_color, text_color) = nav_item_icon_colors(t, selected);
+    let layout = nav_item_icon_layout(rect);
+    icons::paint_icon(ui.painter(), layout.icon, kind, icon_color);
+    if !text.is_empty() {
+        let font = egui::FontId::proportional(FONT_BODY);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.to_owned(), font, text_color);
+        let size = galley.size();
+        ui.painter().galley(
+            egui::pos2(layout.text_x, rect.center().y - size.y / 2.0),
+            galley,
+            text_color,
+        );
+    }
+
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// 带矢量图标与标题的卡片；`id` 用作内部 UI 的 id salt，避免多个卡片冲突。
+pub fn card_icon(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    kind: IconKind,
+    title: &str,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    let t = current_tokens(ui);
+    ui.push_id(id, |ui| {
+        card_frame(t).show(ui, |ui| {
+            if !title.is_empty() {
+                ui.horizontal(|ui| {
+                    icons::icon(ui, kind, ICON_INLINE_SIZE, t.accent);
+                    ui.label(
+                        RichText::new(title)
+                            .size(FONT_SECTION)
+                            .strong()
+                            .color(t.text),
+                    );
+                });
+                ui.add_space(SPACING_SM);
+            }
+            body(ui);
+        });
+    });
+}
+
+/// 指标卡（矢量图标版）：图标 + 小标题 + 大数值 + 提示 + 色调。
+pub fn metric_card_icon(
+    ui: &mut egui::Ui,
+    kind: IconKind,
+    title: &str,
+    value: &str,
+    hint: &str,
+    tone: BadgeTone,
+) {
+    let t = current_tokens(ui);
+    let accent = badge_fg(tone, t);
+    card_frame(t)
+        .inner_margin(Margin::same(SPACING_MD as i8))
+        .show(ui, |ui| {
+            ui.set_min_width(140.0);
+            ui.horizontal(|ui| {
+                icons::icon(ui, kind, ICON_METRIC_SIZE, accent);
+                ui.label(
+                    RichText::new(title)
+                        .size(FONT_CAPTION)
+                        .color(t.text_secondary),
+                );
+            });
+            ui.label(RichText::new(value).size(FONT_TITLE).strong().color(accent));
+            if !hint.is_empty() {
+                ui.label(
+                    RichText::new(hint)
+                        .size(FONT_CAPTION)
+                        .color(t.text_secondary),
+                );
+            }
+        });
+}
+
+/// 分区标题（矢量图标版）：图标 + 标题 + 次要说明。
+pub fn section_header_icon(ui: &mut egui::Ui, kind: IconKind, title: &str, subtitle: &str) {
+    let t = current_tokens(ui);
+    ui.horizontal(|ui| {
+        icons::icon(ui, kind, ICON_INLINE_SIZE, t.accent);
+        ui.label(
+            RichText::new(title)
+                .text_style(egui::TextStyle::Name(SECTION_TEXT_STYLE.into()))
+                .strong()
+                .color(t.text),
+        );
+    });
+    if !subtitle.is_empty() {
+        ui.label(
+            RichText::new(subtitle)
+                .size(FONT_CAPTION)
+                .color(t.text_secondary),
+        );
+    }
+}
+
+/// 带小圆点的胶囊徽章：圆点与文字同色（语义色调）。
+pub fn badge_dot(ui: &mut egui::Ui, text: &str, tone: BadgeTone) {
+    let t = current_tokens(ui);
+    let fg = badge_fg(tone, t);
+    badge_frame(t, tone).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            // 圆点与文字之间只用最小间距，保持胶囊紧凑。
+            ui.spacing_mut().item_spacing.x = SPACING_XS;
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(BADGE_DOT_DIAMETER, BADGE_DOT_DIAMETER),
+                egui::Sense::hover(),
+            );
+            ui.painter()
+                .circle_filled(rect.center(), BADGE_DOT_DIAMETER / 2.0, fg);
+            ui.label(RichText::new(text).size(FONT_CAPTION).strong().color(fg));
+        });
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -866,5 +1066,121 @@ mod tests {
     #[test]
     fn normalize_kv_rows_empty_input() {
         assert!(normalize_kv_rows(&[]).is_empty());
+    }
+
+    // -----------------------------------------------------------------------
+    // 带矢量图标的组件
+    // -----------------------------------------------------------------------
+
+    fn render_shapes(run: impl FnMut(&mut egui::Ui)) -> Vec<egui::Shape> {
+        let ctx = egui::Context::default();
+        // 注册自定义分区文字样式（section）并固定深色令牌。
+        theme::apply_theme(&ctx, ThemeMode::Dark);
+        let mut output = ctx.run_ui(egui::RawInput::default(), run);
+        // epaint 的 Drop 断言要求处理纹理增量。
+        output.textures_delta.clear();
+        output
+            .shapes
+            .into_iter()
+            .map(|clipped| clipped.shape)
+            .collect()
+    }
+
+    #[test]
+    fn nav_item_icon_colors_highlight_selection() {
+        for t in [dark(), light()] {
+            assert_eq!(nav_item_icon_colors(t, true), (t.accent, t.text));
+            assert_eq!(
+                nav_item_icon_colors(t, false),
+                (t.text_secondary, t.text_secondary)
+            );
+        }
+    }
+
+    #[test]
+    fn nav_item_icon_layout_uses_tokens() {
+        let rect =
+            egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(200.0, NAV_ITEM_HEIGHT));
+        let layout = nav_item_icon_layout(rect);
+        assert_eq!(layout.icon.size(), egui::vec2(NAV_ICON_SIZE, NAV_ICON_SIZE));
+        assert_eq!(layout.icon.left(), rect.left() + SPACING_MD);
+        assert_eq!(layout.icon.center().y, rect.center().y);
+        assert_eq!(layout.text_x, layout.icon.right() + SPACING_SM);
+    }
+
+    #[test]
+    fn nav_item_icon_renders_and_marks_selection() {
+        // 普通态可绘制。
+        let normal = render_shapes(|ui| {
+            nav_item_icon(ui, IconKind::Dashboard, "仪表盘", false);
+        });
+        assert!(!normal.is_empty());
+
+        let selected = render_shapes(|ui| {
+            nav_item_icon(ui, IconKind::Dashboard, "仪表盘", true);
+        });
+        let t = dark();
+        let bar = selected.iter().any(|shape| {
+            matches!(shape, egui::Shape::Rect(r)
+                if r.fill == t.accent && (r.rect.width() - NAV_ACCENT_BAR_WIDTH).abs() < 0.01)
+        });
+        assert!(bar, "选中态应有强调色左侧条");
+        let bg = selected
+            .iter()
+            .any(|shape| matches!(shape, egui::Shape::Rect(r) if r.fill == t.accent_surface(0.20)));
+        assert!(bg, "选中态背景应为强调色淡面");
+    }
+
+    #[test]
+    fn card_and_section_headers_render_accent_icons() {
+        let shapes = render_shapes(|ui| {
+            card_icon(ui, "demo-card", IconKind::Shield, "安全", |ui| {
+                ui.label("内容");
+            });
+            section_header_icon(ui, IconKind::Warning, "警告", "需要处理");
+        });
+        assert!(!shapes.is_empty());
+        let t = dark();
+        let has_accent = shapes.iter().any(|shape| match shape {
+            egui::Shape::LineSegment { stroke, .. } => stroke.color == t.accent,
+            egui::Shape::Circle(c) => c.fill == t.accent || c.stroke.color == t.accent,
+            _ => false,
+        });
+        assert!(has_accent, "标题图标应使用强调色");
+    }
+
+    #[test]
+    fn metric_card_icon_uses_tone_color() {
+        let shapes = render_shapes(|ui| {
+            metric_card_icon(
+                ui,
+                IconKind::Warning,
+                "错误",
+                "3",
+                "需要处理",
+                BadgeTone::Danger,
+            );
+        });
+        let danger = badge_fg(BadgeTone::Danger, dark());
+        let has_danger_stroke = shapes.iter().any(|shape| {
+            matches!(shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == danger)
+        });
+        assert!(has_danger_stroke, "指标卡图标应使用色调颜色");
+    }
+
+    #[test]
+    fn badge_dot_draws_tone_colored_dot() {
+        for tone in BadgeTone::ALL {
+            let shapes = render_shapes(|ui| {
+                badge_dot(ui, "在线", tone);
+            });
+            let expected = badge_fg(tone, dark());
+            let dot = shapes.iter().any(|shape| {
+                matches!(shape, egui::Shape::Circle(c)
+                    if c.fill == expected
+                        && (c.radius - BADGE_DOT_DIAMETER / 2.0).abs() < 0.01)
+            });
+            assert!(dot, "{tone:?} 徽章应绘制对应颜色的小圆点");
+        }
     }
 }

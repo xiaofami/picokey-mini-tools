@@ -13,6 +13,7 @@ use core_oath::otp::{remaining_seconds, totp_step, OathAlgorithm, OathKind};
 use core_oath::{DEFAULT_PERIOD, PERIOD_HINT, RESET_CONFIRM_TEXT, RESET_PROMPT};
 use zeroize::Zeroizing;
 
+use crate::icons::IconKind;
 use crate::state::{Clock, ConfirmGate, ConfirmKind, Confirmed, SecretInput};
 use crate::theme::SPACING_SM;
 use crate::widgets;
@@ -515,7 +516,7 @@ pub fn ui<C: CcidCard>(
 ) {
     state.tick(card, clock);
 
-    widgets::card(ui, "oath-summary", "🔑", "OATH 摘要", |ui| {
+    widgets::card_icon(ui, "oath-summary", IconKind::Oath, "OATH 摘要", |ui| {
         widgets::kv_grid(ui, "oath-summary-grid", &state.summary_rows(card));
     });
     ui.add_space(SPACING_SM);
@@ -546,8 +547,8 @@ pub fn ui<C: CcidCard>(
 
     ui.add_space(6.0);
     ui.separator();
+    widgets::section_header_icon(ui, IconKind::Oath, "账户列表", "");
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("账户列表").strong());
         if ui.button("生成全部").clicked() {
             let now = clock.unix_now();
             if let Err(error) = state.generate_all(card, now) {
@@ -622,8 +623,8 @@ pub fn ui<C: CcidCard>(
     });
     if let Some((name, kind, display, remaining, counter)) = code_snapshot {
         ui.add_space(8.0);
-        ui.group(|ui| {
-            ui.label(format!("{}（{}）", name, kind.name()));
+        let title = format!("{}（{}）", name, kind.name());
+        widgets::card_icon(ui, "oath-current-code", IconKind::Oath, &title, |ui| {
             ui.label(
                 egui::RichText::new(display.as_str())
                     .monospace()
@@ -673,7 +674,7 @@ pub fn ui<C: CcidCard>(
 
     ui.add_space(8.0);
     ui.separator();
-    ui.label(egui::RichText::new("新增账户").strong());
+    widgets::section_header_icon(ui, IconKind::Plus, "新增账户", "");
     ui.horizontal(|ui| {
         ui.label("名称");
         ui.add(egui::TextEdit::singleline(&mut state.name).hint_text("issuer:account"));
@@ -743,7 +744,7 @@ pub fn ui<C: CcidCard>(
 
     ui.add_space(8.0);
     ui.separator();
-    ui.label(egui::RichText::new("重命名").strong());
+    widgets::section_header_icon(ui, IconKind::Passkey, "重命名", "");
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(&mut state.rename_from).hint_text("旧名"));
         ui.add(egui::TextEdit::singleline(&mut state.rename_to).hint_text("新名"));
@@ -756,7 +757,7 @@ pub fn ui<C: CcidCard>(
 
     ui.add_space(8.0);
     ui.separator();
-    ui.label(egui::RichText::new("access code 管理").strong());
+    widgets::section_header_icon(ui, IconKind::Lock, "access code 管理", "");
     ui.horizontal(|ui| {
         let visible = state.new_access_code.visible();
         ui.add(
@@ -794,14 +795,11 @@ pub fn ui<C: CcidCard>(
     });
 
     ui.add_space(8.0);
-    ui.label(
-        egui::RichText::new("危险操作")
-            .strong()
-            .color(egui::Color32::from_rgb(220, 90, 90)),
-    );
-    if ui.button("清空 OATH 数据…").clicked() {
-        state.request_reset();
-    }
+    widgets::danger_card(ui, "oath-danger", "危险操作", |ui| {
+        if ui.button("清空 OATH 数据…").clicked() {
+            state.request_reset();
+        }
+    });
 
     if !state.status.is_empty() {
         ui.add_space(6.0);

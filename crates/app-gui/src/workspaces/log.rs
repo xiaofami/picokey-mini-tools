@@ -3,6 +3,7 @@
 //! 过滤状态保存在 egui 的临时内存中（不落盘），每次渲染复用
 //! [`filtered_items`] 纯函数；颜色一律取自当前主题令牌，浅色主题下也可读。
 
+use crate::icons::IconKind;
 use crate::notifications::{Notification, NotificationRing, NotifyLevel};
 use crate::widgets::{self, BadgeTone};
 
@@ -68,14 +69,13 @@ pub fn count_text(matched: usize, total: usize) -> String {
     format!("{matched} / {total}")
 }
 
-/// 当前主题下的级别颜色（不使用无 UI 上下文的深色令牌）。
-fn level_color(ui: &egui::Ui, level: NotifyLevel) -> egui::Color32 {
-    let t = widgets::current_tokens(ui);
+/// 日志级别的语义色调（计数徽章与条目圆点共用）。
+pub fn level_tone(level: NotifyLevel) -> BadgeTone {
     match level {
-        NotifyLevel::Info => t.info,
-        NotifyLevel::Success => t.success,
-        NotifyLevel::Warn => t.warning,
-        NotifyLevel::Error => t.danger,
+        NotifyLevel::Info => BadgeTone::Info,
+        NotifyLevel::Success => BadgeTone::Success,
+        NotifyLevel::Warn => BadgeTone::Warning,
+        NotifyLevel::Error => BadgeTone::Danger,
     }
 }
 
@@ -103,6 +103,8 @@ pub fn ui(ring: &NotificationRing, ui: &mut egui::Ui) {
                 }
             });
         ui.label("关键词");
+        let t = widgets::current_tokens(ui);
+        crate::icons::icon(ui, IconKind::Search, 14.0, t.text_secondary);
         ui.add(
             egui::TextEdit::singleline(&mut filter.query)
                 .hint_text("匹配消息内容")
@@ -120,9 +122,10 @@ pub fn ui(ring: &NotificationRing, ui: &mut egui::Ui) {
 
     ui.horizontal_wrapped(|ui| {
         for (level, count) in counts_by_level(ring) {
-            ui.colored_label(
-                level_color(ui, level),
-                format!("{}：{count}", level.label()),
+            widgets::badge_dot(
+                ui,
+                &format!("{}：{count}", level.label()),
+                level_tone(level),
             );
         }
     });
@@ -148,9 +151,8 @@ pub fn ui(ring: &NotificationRing, ui: &mut egui::Ui) {
                 return;
             }
             for item in matched {
-                let color = level_color(ui, item.level);
                 ui.horizontal(|ui| {
-                    ui.colored_label(color, egui::RichText::new(item.level.label()).strong());
+                    widgets::badge_dot(ui, item.level.label(), level_tone(item.level));
                     ui.label(&item.message);
                 });
             }
@@ -236,5 +238,24 @@ mod tests {
     fn count_text_shows_matched_over_total() {
         assert_eq!(count_text(3, 10), "3 / 10");
         assert_eq!(count_text(0, 0), "0 / 0");
+    }
+
+    #[test]
+    fn level_tones_are_semantic_and_distinct() {
+        assert_eq!(level_tone(NotifyLevel::Info), BadgeTone::Info);
+        assert_eq!(level_tone(NotifyLevel::Success), BadgeTone::Success);
+        assert_eq!(level_tone(NotifyLevel::Warn), BadgeTone::Warning);
+        assert_eq!(level_tone(NotifyLevel::Error), BadgeTone::Danger);
+        let tones = [
+            level_tone(NotifyLevel::Info),
+            level_tone(NotifyLevel::Success),
+            level_tone(NotifyLevel::Warn),
+            level_tone(NotifyLevel::Error),
+        ];
+        for (i, a) in tones.iter().enumerate() {
+            for b in &tones[i + 1..] {
+                assert_ne!(a, b, "不同级别应使用不同色调");
+            }
+        }
     }
 }
