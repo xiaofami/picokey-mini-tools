@@ -1,7 +1,418 @@
-use egui::{self, RichText};
+//! 通用 UI 组件：全部基于设计令牌（[`crate::theme`]）与 egui [`Frame`]。
+//!
+//! 新组件（`page_header`、`card`、`badge`、`metric_card`、`nav_item` 等）供各工作区
+//! 复用；原有组件（`probe_table`、`status_badge`、`confirm_dialog` 等）的公共签名保持不变，
+//! 内部改用令牌配色。
+
+use egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Shadow, Stroke};
 
 use crate::dashboard::ProbeStatus;
 use crate::notifications::{Notification, NotifyLevel};
+use crate::theme::{
+    self, DesignTokens, ThemeMode, FONT_BODY, FONT_CAPTION, FONT_MONO, FONT_SECTION, FONT_TITLE,
+    RADIUS_BUTTON, RADIUS_CARD, SECTION_TEXT_STYLE, SPACING_LG, SPACING_MD, SPACING_SM, SPACING_XL,
+    SPACING_XS,
+};
+
+// ---------------------------------------------------------------------------
+// 主题辅助
+// ---------------------------------------------------------------------------
+
+/// 由 egui 的 `dark_mode` 标志选择主题模式（不依赖任何全局状态）。
+pub fn theme_mode_for(dark_mode: bool) -> ThemeMode {
+    if dark_mode {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    }
+}
+
+/// 当前界面的主题模式。
+pub fn current_theme_mode(ui: &egui::Ui) -> ThemeMode {
+    theme_mode_for(ui.visuals().dark_mode)
+}
+
+/// 当前界面的设计令牌。
+pub fn current_tokens(ui: &egui::Ui) -> DesignTokens {
+    theme::tokens(current_theme_mode(ui))
+}
+
+/// 给颜色换上指定不透明度（RGB 不变）。
+fn with_alpha(color: Color32, alpha: u8) -> Color32 {
+    let [r, g, b, _] = color.to_array();
+    Color32::from_rgba_unmultiplied(r, g, b, alpha)
+}
+
+// ---------------------------------------------------------------------------
+// 徽章与色调
+// ---------------------------------------------------------------------------
+
+/// 语义色调：徽章、指标卡等共用。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BadgeTone {
+    Neutral,
+    Info,
+    Success,
+    Warning,
+    Danger,
+}
+
+impl BadgeTone {
+    /// 全部色调（顺序稳定，便于遍历与测试）。
+    pub const ALL: [Self; 5] = [
+        Self::Neutral,
+        Self::Info,
+        Self::Success,
+        Self::Warning,
+        Self::Danger,
+    ];
+
+    /// 中文名称。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Neutral => "中性",
+            Self::Info => "信息",
+            Self::Success => "成功",
+            Self::Warning => "警告",
+            Self::Danger => "危险",
+        }
+    }
+}
+
+/// 色调对应的前景语义色（取自当前主题令牌）。
+pub fn badge_fg(tone: BadgeTone, t: DesignTokens) -> Color32 {
+    match tone {
+        BadgeTone::Neutral => t.text_secondary,
+        BadgeTone::Info => t.info,
+        BadgeTone::Success => t.success,
+        BadgeTone::Warning => t.warning,
+        BadgeTone::Danger => t.danger,
+    }
+}
+
+/// 色调对应的淡色背景（半透明语义色，叠加在所属面板上）。
+pub fn badge_bg(tone: BadgeTone, t: DesignTokens) -> Color32 {
+    let (dark_alpha, light_alpha) = match tone {
+        BadgeTone::Neutral => (30, 20),
+        _ => (44, 28),
+    };
+    let alpha = if t.is_dark { dark_alpha } else { light_alpha };
+    with_alpha(badge_fg(tone, t), alpha)
+}
+
+/// 状态胶囊外框：无描边、胶囊圆角、小内边距。
+pub fn badge_frame(t: DesignTokens, tone: BadgeTone) -> Frame {
+    Frame::new()
+        .fill(badge_bg(tone, t))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(SPACING_SM as i8, 2))
+}
+
+/// 状态胶囊徽章。
+pub fn badge(ui: &mut egui::Ui, text: &str, tone: BadgeTone) {
+    let t = current_tokens(ui);
+    let fg = badge_fg(tone, t);
+    badge_frame(t, tone).show(ui, |ui| {
+        ui.label(RichText::new(text).size(FONT_CAPTION).strong().color(fg));
+    });
+}
+
+// ---------------------------------------------------------------------------
+// 卡片与标题
+// ---------------------------------------------------------------------------
+
+/// 圆角卡片外框：卡片底色 + 1px 描边 + 内边距 + 轻阴影。
+pub fn card_frame(t: DesignTokens) -> Frame {
+    Frame::new()
+        .fill(t.card_bg)
+        .stroke(Stroke::new(1.0, t.stroke))
+        .corner_radius(CornerRadius::same(RADIUS_CARD))
+        .inner_margin(Margin::same(SPACING_LG as i8))
+        .shadow(Shadow {
+            offset: [0, 2],
+            blur: 8,
+            spread: 0,
+            color: Color32::from_black_alpha(if t.is_dark { 48 } else { 16 }),
+        })
+}
+
+/// 带图标与标题的卡片；`id` 用作内部 UI 的 id salt，避免多个卡片冲突。
+pub fn card(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    icon: &str,
+    title: &str,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    let t = current_tokens(ui);
+    ui.push_id(id, |ui| {
+        card_frame(t).show(ui, |ui| {
+            if !icon.is_empty() || !title.is_empty() {
+                ui.horizontal(|ui| {
+                    if !icon.is_empty() {
+                        ui.label(RichText::new(icon).size(FONT_SECTION));
+                    }
+                    if !title.is_empty() {
+                        ui.label(
+                            RichText::new(title)
+                                .size(FONT_SECTION)
+                                .strong()
+                                .color(t.text),
+                        );
+                    }
+                });
+                ui.add_space(SPACING_SM);
+            }
+            body(ui);
+        });
+    });
+}
+
+/// 页面大标题 + 说明，带底部分隔线。
+pub fn page_header(ui: &mut egui::Ui, title: &str, description: &str) {
+    let t = current_tokens(ui);
+    ui.label(RichText::new(title).size(FONT_TITLE).strong().color(t.text));
+    if !description.is_empty() {
+        ui.label(
+            RichText::new(description)
+                .size(FONT_BODY)
+                .color(t.text_secondary),
+        );
+    }
+    ui.add_space(SPACING_SM);
+    ui.separator();
+    ui.add_space(SPACING_SM);
+}
+
+/// 分区标题 + 次要说明。
+pub fn section_header(ui: &mut egui::Ui, title: &str, description: &str) {
+    let t = current_tokens(ui);
+    ui.label(
+        RichText::new(title)
+            .text_style(egui::TextStyle::Name(SECTION_TEXT_STYLE.into()))
+            .strong()
+            .color(t.text),
+    );
+    if !description.is_empty() {
+        ui.label(
+            RichText::new(description)
+                .size(FONT_CAPTION)
+                .color(t.text_secondary),
+        );
+    }
+}
+
+/// 指标卡：小标题 + 大数值 + 提示 + 色调。
+pub fn metric_card(ui: &mut egui::Ui, title: &str, value: &str, hint: &str, tone: BadgeTone) {
+    let t = current_tokens(ui);
+    let accent = badge_fg(tone, t);
+    card_frame(t)
+        .inner_margin(Margin::same(SPACING_MD as i8))
+        .show(ui, |ui| {
+            ui.set_min_width(140.0);
+            ui.label(
+                RichText::new(title)
+                    .size(FONT_CAPTION)
+                    .color(t.text_secondary),
+            );
+            ui.label(RichText::new(value).size(FONT_TITLE).strong().color(accent));
+            if !hint.is_empty() {
+                ui.label(
+                    RichText::new(hint)
+                        .size(FONT_CAPTION)
+                        .color(t.text_secondary),
+                );
+            }
+        });
+}
+
+/// 导航项：整行可点，选中态背景 + 左侧强调条。
+pub fn nav_item(ui: &mut egui::Ui, icon: &str, text: &str, selected: bool) -> egui::Response {
+    let t = current_tokens(ui);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
+
+    let radius = CornerRadius::same(RADIUS_BUTTON);
+    if selected {
+        ui.painter()
+            .rect_filled(rect, radius, t.accent_surface(0.20));
+        let bar = egui::Rect::from_min_size(
+            egui::pos2(rect.left(), rect.top() + SPACING_XS),
+            egui::vec2(3.0, rect.height() - 2.0 * SPACING_XS),
+        );
+        ui.painter()
+            .rect_filled(bar, CornerRadius::same(2), t.accent);
+    } else if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, radius, t.accent_surface(0.10));
+    }
+
+    let fg = if selected { t.text } else { t.text_secondary };
+    let font = egui::FontId::proportional(FONT_BODY);
+    let mut x = rect.left() + SPACING_MD;
+    if !icon.is_empty() {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(icon.to_owned(), font.clone(), fg);
+        let size = galley.size();
+        ui.painter()
+            .galley(egui::pos2(x, rect.center().y - size.y / 2.0), galley, fg);
+        x += size.x + SPACING_SM;
+    }
+    if !text.is_empty() {
+        let galley = ui.painter().layout_no_wrap(text.to_owned(), font, fg);
+        let size = galley.size();
+        ui.painter()
+            .galley(egui::pos2(x, rect.center().y - size.y / 2.0), galley, fg);
+    }
+
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+// ---------------------------------------------------------------------------
+// 键值与复制
+// ---------------------------------------------------------------------------
+
+/// 空值统一占位文本。
+pub const EMPTY_VALUE_PLACEHOLDER: &str = "未提供";
+
+/// 规范化键值行：丢弃空键，空值显示占位符，首尾空白会被裁剪。
+pub fn normalize_kv_rows(rows: &[(String, String)]) -> Vec<(&str, &str)> {
+    rows.iter()
+        .filter(|(key, _)| !key.trim().is_empty())
+        .map(|(key, value)| {
+            let value = value.trim();
+            (
+                key.trim(),
+                if value.is_empty() {
+                    EMPTY_VALUE_PLACEHOLDER
+                } else {
+                    value
+                },
+            )
+        })
+        .collect()
+}
+
+/// 两列键值表（键为次要色小字）。
+pub fn kv_grid(ui: &mut egui::Ui, id: &str, rows: &[(String, String)]) {
+    let t = current_tokens(ui);
+    egui::Grid::new(id)
+        .num_columns(2)
+        .striped(true)
+        .spacing([SPACING_LG, SPACING_SM])
+        .show(ui, |ui| {
+            for (key, value) in normalize_kv_rows(rows) {
+                ui.label(
+                    RichText::new(key)
+                        .size(FONT_CAPTION)
+                        .color(t.text_secondary),
+                );
+                ui.label(RichText::new(value).size(FONT_BODY).color(t.text));
+                ui.end_row();
+            }
+        });
+}
+
+/// 显示值 + 复制按钮；返回是否点击了复制（复制内容写入系统剪贴板）。
+pub fn copyable_value(ui: &mut egui::Ui, text: &str) -> bool {
+    let t = current_tokens(ui);
+    let mut copied = false;
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(text)
+                .monospace()
+                .size(FONT_MONO)
+                .color(t.text),
+        );
+        if ui.small_button("复制").clicked() {
+            ui.ctx().copy_text(text.to_owned());
+            copied = true;
+        }
+    });
+    copied
+}
+
+// ---------------------------------------------------------------------------
+// 危险区、空状态与工具条
+// ---------------------------------------------------------------------------
+
+/// 红色描边的危险区外框。
+pub fn danger_frame(t: DesignTokens) -> Frame {
+    Frame::new()
+        .fill(with_alpha(t.danger, if t.is_dark { 28 } else { 16 }))
+        .stroke(Stroke::new(1.0, t.danger))
+        .corner_radius(CornerRadius::same(RADIUS_CARD))
+        .inner_margin(Margin::same(SPACING_LG as i8))
+}
+
+/// 危险操作卡片：红色描边 + 警告标题 + 自定义内容。
+pub fn danger_card(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    title: &str,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    let t = current_tokens(ui);
+    ui.push_id(id, |ui| {
+        danger_frame(t).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("⚠").size(FONT_SECTION).color(t.danger));
+                ui.label(
+                    RichText::new(title)
+                        .size(FONT_SECTION)
+                        .strong()
+                        .color(t.danger),
+                );
+            });
+            ui.add_space(SPACING_SM);
+            body(ui);
+        });
+    });
+}
+
+/// 空状态：居中的图标与说明。
+pub fn empty_state(ui: &mut egui::Ui, icon: &str, message: &str) {
+    let t = current_tokens(ui);
+    ui.vertical_centered(|ui| {
+        ui.add_space(SPACING_XL);
+        ui.label(
+            RichText::new(icon)
+                .size(FONT_TITLE * 1.5)
+                .color(t.text_secondary),
+        );
+        ui.add_space(SPACING_XS);
+        ui.label(
+            RichText::new(message)
+                .size(FONT_BODY)
+                .color(t.text_secondary),
+        );
+        ui.add_space(SPACING_XL);
+    });
+}
+
+/// 工具条外框：淡背景 + 描边 + 内边距。
+pub fn toolbar_frame(t: DesignTokens) -> Frame {
+    Frame::new()
+        .fill(t.faint_bg())
+        .stroke(Stroke::new(1.0, t.stroke))
+        .corner_radius(CornerRadius::same(RADIUS_BUTTON))
+        .inner_margin(Margin::symmetric(SPACING_MD as i8, SPACING_SM as i8))
+}
+
+/// 一行操作区（内容自动换行）。
+pub fn toolbar(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
+    let t = current_tokens(ui);
+    toolbar_frame(t).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            body(ui);
+        });
+    });
+}
+
+// ---------------------------------------------------------------------------
+// 状态栏数据与既有组件
+// ---------------------------------------------------------------------------
 
 /// 状态栏数据。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,39 +497,56 @@ impl ProgressState {
 }
 
 /// 将探测状态映射为颜色（统一视觉语义）。
-pub fn status_color(status: &ProbeStatus) -> egui::Color32 {
+///
+/// 无 UI 上下文时使用深色令牌；需要跟随当前主题请用 [`status_color_for`]。
+pub fn status_color(status: &ProbeStatus) -> Color32 {
+    status_color_with(status, theme::tokens(ThemeMode::Dark))
+}
+
+/// 在当前主题下将探测状态映射为颜色。
+pub fn status_color_for(ui: &egui::Ui, status: &ProbeStatus) -> Color32 {
+    status_color_with(status, current_tokens(ui))
+}
+
+fn status_color_with(status: &ProbeStatus, t: DesignTokens) -> Color32 {
     match status {
-        ProbeStatus::Ok(_) => egui::Color32::from_rgb(88, 184, 120),
-        ProbeStatus::Unavailable(_) => egui::Color32::from_rgb(220, 170, 60),
-        ProbeStatus::Error(_) => egui::Color32::from_rgb(220, 90, 90),
+        ProbeStatus::Ok(_) => t.success,
+        ProbeStatus::Unavailable(_) => t.warning,
+        ProbeStatus::Error(_) => t.danger,
     }
 }
 
-pub fn notify_color(level: NotifyLevel) -> egui::Color32 {
+/// 将通知级别映射为颜色（无 UI 上下文时使用深色令牌）。
+pub fn notify_color(level: NotifyLevel) -> Color32 {
+    notify_color_with(level, theme::tokens(ThemeMode::Dark))
+}
+
+fn notify_color_with(level: NotifyLevel, t: DesignTokens) -> Color32 {
     match level {
-        NotifyLevel::Info => egui::Color32::from_rgb(120, 170, 220),
-        NotifyLevel::Success => egui::Color32::from_rgb(88, 184, 120),
-        NotifyLevel::Warn => egui::Color32::from_rgb(220, 170, 60),
-        NotifyLevel::Error => egui::Color32::from_rgb(220, 90, 90),
+        NotifyLevel::Info => t.info,
+        NotifyLevel::Success => t.success,
+        NotifyLevel::Warn => t.warning,
+        NotifyLevel::Error => t.danger,
     }
 }
 
 /// 渲染一个状态标签。
 pub fn status_badge(ui: &mut egui::Ui, status: &ProbeStatus) {
-    let color = status_color(status);
+    let color = status_color_for(ui, status);
     let text = format!("● {}", status.label());
     ui.colored_label(color, RichText::new(text).strong());
 }
 
 /// 渲染键值表格（统一表格组件）。
 pub fn key_value_table(ui: &mut egui::Ui, id: &str, rows: &[(&str, &str)]) {
+    let t = current_tokens(ui);
     egui::Grid::new(id)
         .num_columns(2)
         .striped(true)
-        .spacing([16.0, 8.0])
+        .spacing([SPACING_LG, SPACING_SM])
         .show(ui, |ui| {
             for (k, v) in rows {
-                ui.label(RichText::new(*k).strong());
+                ui.label(RichText::new(*k).size(FONT_CAPTION).color(t.text_secondary));
                 ui.label(*v);
                 ui.end_row();
             }
@@ -127,14 +555,18 @@ pub fn key_value_table(ui: &mut egui::Ui, id: &str, rows: &[(&str, &str)]) {
 
 /// 渲染探测结果表格。
 pub fn probe_table(ui: &mut egui::Ui, rows: &[(&str, &ProbeStatus)]) {
+    let t = current_tokens(ui);
+    let header = |ui: &mut egui::Ui, text: &str| {
+        ui.label(RichText::new(text).strong().color(t.text_secondary));
+    };
     egui::Grid::new("dashboard-probe-table")
         .num_columns(3)
         .striped(true)
-        .spacing([16.0, 8.0])
+        .spacing([SPACING_LG, SPACING_SM])
         .show(ui, |ui| {
-            ui.label(RichText::new("项目").strong());
-            ui.label(RichText::new("状态").strong());
-            ui.label(RichText::new("详情").strong());
+            header(ui, "项目");
+            header(ui, "状态");
+            header(ui, "详情");
             ui.end_row();
 
             for (name, status) in rows {
@@ -148,23 +580,34 @@ pub fn probe_table(ui: &mut egui::Ui, rows: &[(&str, &ProbeStatus)]) {
 
 /// 渲染进度条。
 pub fn progress_bar(ui: &mut egui::Ui, progress: &ProgressState) {
-    ui.label(&progress.label);
+    let t = current_tokens(ui);
+    ui.label(
+        RichText::new(&progress.label)
+            .size(FONT_CAPTION)
+            .color(t.text_secondary),
+    );
     let bar = match progress.fraction {
-        Some(f) => egui::ProgressBar::new(f).show_percentage(),
-        None => egui::ProgressBar::new(0.0).animate(true),
+        Some(f) => egui::ProgressBar::new(f).show_percentage().fill(t.accent),
+        None => egui::ProgressBar::new(0.0).animate(true).fill(t.accent),
     };
     ui.add(bar);
 }
 
 /// 渲染通知列表（最新在后，UI 可倒序显示）。
 pub fn notifications_panel<'a>(ui: &mut egui::Ui, items: impl Iterator<Item = &'a Notification>) {
+    let t = current_tokens(ui);
     let mut any = false;
     for n in items {
         any = true;
-        let color = notify_color(n.level);
+        let color = notify_color_with(n.level, t);
         ui.horizontal(|ui| {
-            ui.colored_label(color, RichText::new(n.level.label()).strong());
-            ui.label(&n.message);
+            ui.label(
+                RichText::new(n.level.label())
+                    .size(FONT_CAPTION)
+                    .strong()
+                    .color(color),
+            );
+            ui.label(RichText::new(&n.message).size(FONT_BODY));
         });
     }
     if !any {
@@ -174,10 +617,15 @@ pub fn notifications_panel<'a>(ui: &mut egui::Ui, items: impl Iterator<Item = &'
 
 /// 渲染状态栏。
 pub fn status_bar(ui: &mut egui::Ui, state: &StatusBarState) {
+    let t = current_tokens(ui);
     ui.horizontal(|ui| {
-        ui.label(&state.left);
+        ui.label(RichText::new(&state.left).size(FONT_CAPTION).color(t.text));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(&state.right).weak());
+            ui.label(
+                RichText::new(&state.right)
+                    .size(FONT_CAPTION)
+                    .color(t.text_secondary),
+            );
         });
     });
 }
@@ -187,6 +635,8 @@ pub fn confirm_dialog(ctx: &egui::Context, dialog: &mut ConfirmDialog) -> Option
     if !dialog.open {
         return None;
     }
+    let dark = matches!(ctx.theme(), egui::Theme::Dark);
+    let t = theme::tokens(theme_mode_for(dark));
     let mut result = None;
     let mut open = true;
     egui::Window::new(&dialog.title)
@@ -196,13 +646,11 @@ pub fn confirm_dialog(ctx: &egui::Context, dialog: &mut ConfirmDialog) -> Option
         .open(&mut open)
         .show(ctx, |ui| {
             ui.label(&dialog.message);
-            ui.add_space(12.0);
+            ui.add_space(SPACING_MD);
             ui.horizontal(|ui| {
                 let confirm = if dialog.danger {
-                    egui::Button::new(
-                        RichText::new(&dialog.confirm_text).color(egui::Color32::WHITE),
-                    )
-                    .fill(egui::Color32::from_rgb(180, 60, 60))
+                    egui::Button::new(RichText::new(&dialog.confirm_text).color(Color32::WHITE))
+                        .fill(t.danger)
                 } else {
                     egui::Button::new(&dialog.confirm_text)
                 };
@@ -226,8 +674,13 @@ pub fn confirm_dialog(ctx: &egui::Context, dialog: &mut ConfirmDialog) -> Option
 
 /// 表单字段提示（统一表单组件的小辅助）。
 pub fn form_field(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str, password: bool) {
+    let t = current_tokens(ui);
     ui.horizontal(|ui| {
-        ui.label(label);
+        ui.label(
+            RichText::new(label)
+                .size(FONT_CAPTION)
+                .color(t.text_secondary),
+        );
         let edit = egui::TextEdit::singleline(value)
             .hint_text(hint)
             .password(password);
@@ -238,6 +691,14 @@ pub fn form_field(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dark() -> DesignTokens {
+        theme::tokens(ThemeMode::Dark)
+    }
+
+    fn light() -> DesignTokens {
+        theme::tokens(ThemeMode::Light)
+    }
 
     #[test]
     fn progress_percent_text() {
@@ -290,5 +751,120 @@ mod tests {
             notify_color(NotifyLevel::Success),
             notify_color(NotifyLevel::Warn)
         );
+    }
+
+    #[test]
+    fn theme_mode_follows_dark_flag() {
+        assert_eq!(theme_mode_for(true), ThemeMode::Dark);
+        assert_eq!(theme_mode_for(false), ThemeMode::Light);
+        assert_eq!(theme::tokens(theme_mode_for(false)), light());
+    }
+
+    #[test]
+    fn badge_tones_map_to_token_colors() {
+        for t in [dark(), light()] {
+            assert_eq!(badge_fg(BadgeTone::Neutral, t), t.text_secondary);
+            assert_eq!(badge_fg(BadgeTone::Info, t), t.info);
+            assert_eq!(badge_fg(BadgeTone::Success, t), t.success);
+            assert_eq!(badge_fg(BadgeTone::Warning, t), t.warning);
+            assert_eq!(badge_fg(BadgeTone::Danger, t), t.danger);
+
+            let colors: Vec<Color32> = BadgeTone::ALL
+                .iter()
+                .map(|tone| badge_fg(*tone, t))
+                .collect();
+            for (i, a) in colors.iter().enumerate() {
+                for b in &colors[i + 1..] {
+                    assert_ne!(a, b, "不同色调应使用不同颜色");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn badge_tone_labels_are_distinct() {
+        let labels: Vec<&str> = BadgeTone::ALL.iter().map(|tone| tone.label()).collect();
+        assert_eq!(labels.len(), BadgeTone::ALL.len());
+        for (i, a) in labels.iter().enumerate() {
+            for b in &labels[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn badge_frame_uses_tone_fill_and_capsule() {
+        let t = dark();
+        let frame = badge_frame(t, BadgeTone::Success);
+        assert_eq!(frame.fill, badge_bg(BadgeTone::Success, t));
+        assert_eq!(frame.corner_radius, CornerRadius::same(10));
+        assert_eq!(frame.inner_margin, Margin::symmetric(SPACING_SM as i8, 2));
+        assert_eq!(frame.stroke, Stroke::NONE);
+        // 背景是语义色的半透明版本：alpha 介于透明与不透明之间。
+        let alpha = frame.fill.to_array()[3];
+        assert!(alpha > 0 && alpha < 255);
+    }
+
+    #[test]
+    fn card_frame_uses_tokens() {
+        for t in [dark(), light()] {
+            let frame = card_frame(t);
+            assert_eq!(frame.fill, t.card_bg);
+            assert_eq!(frame.stroke, Stroke::new(1.0, t.stroke));
+            assert_eq!(frame.corner_radius, CornerRadius::same(RADIUS_CARD));
+            assert_eq!(frame.inner_margin, Margin::same(SPACING_LG as i8));
+            assert_eq!(frame.shadow.offset, [0, 2]);
+            assert!(frame.shadow.blur > 0);
+            assert_ne!(frame.shadow.color, Color32::TRANSPARENT);
+        }
+    }
+
+    #[test]
+    fn danger_frame_is_red_outlined() {
+        let t = dark();
+        let frame = danger_frame(t);
+        assert_eq!(frame.stroke, Stroke::new(1.0, t.danger));
+        assert_eq!(frame.corner_radius, CornerRadius::same(RADIUS_CARD));
+        assert_eq!(frame.inner_margin, Margin::same(SPACING_LG as i8));
+        assert_ne!(frame.fill, t.card_bg);
+        // 半透明红色底：alpha 为深色主题的 28，且不是完全不透明。
+        let alpha = frame.fill.to_array()[3];
+        assert_eq!(alpha, 28);
+    }
+
+    #[test]
+    fn toolbar_frame_is_muted_with_button_radius() {
+        let t = light();
+        let frame = toolbar_frame(t);
+        assert_eq!(frame.fill, t.faint_bg());
+        assert_eq!(frame.stroke, Stroke::new(1.0, t.stroke));
+        assert_eq!(frame.corner_radius, CornerRadius::same(RADIUS_BUTTON));
+        assert_eq!(
+            frame.inner_margin,
+            Margin::symmetric(SPACING_MD as i8, SPACING_SM as i8)
+        );
+    }
+
+    #[test]
+    fn normalize_kv_rows_filters_empty_keys_and_fills_values() {
+        let rows = vec![
+            ("固件".to_owned(), "8.2".to_owned()),
+            ("   ".to_owned(), "忽略".to_owned()),
+            ("AAGUID".to_owned(), "  ".to_owned()),
+            ("路径".to_owned(), " /dev/hidraw0 ".to_owned()),
+        ];
+        assert_eq!(
+            normalize_kv_rows(&rows),
+            vec![
+                ("固件", "8.2"),
+                ("AAGUID", EMPTY_VALUE_PLACEHOLDER),
+                ("路径", "/dev/hidraw0"),
+            ]
+        );
+    }
+
+    #[test]
+    fn normalize_kv_rows_empty_input() {
+        assert!(normalize_kv_rows(&[]).is_empty());
     }
 }

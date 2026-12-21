@@ -7,6 +7,7 @@
 
 pub mod backup;
 pub mod ctap;
+pub mod device_info;
 pub mod help;
 pub mod log;
 pub mod oath;
@@ -32,6 +33,7 @@ use crate::state::{ConfirmGate, Confirmed, SecretInput};
 #[derive(Default)]
 pub struct Workspaces {
     pub ctap: ctap::CtapWorkspace,
+    pub device_info: device_info::DeviceInfoState,
     pub oath: oath::OathWorkspace,
     pub phy: phy::PhyWorkspace,
     pub backup: backup::BackupWorkspace,

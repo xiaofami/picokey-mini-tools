@@ -4,7 +4,8 @@
 //! 危险操作，必须强确认文本 `BOOTSEL`。
 
 use core_phy::tlv::{
-    describe, PhyDescription, PhyUpdates, TAG_LED_BRIGHTNESS, TAG_LED_GPIO, TAG_UP_BUTTON,
+    describe, ColorOrder, LedDriver, PhyDescription, PhyUpdates, TAG_LED_BRIGHTNESS, TAG_LED_GPIO,
+    TAG_UP_BUTTON,
 };
 use core_phy::{
     ApplyOptions, PhyBackend, PhyTlv, BOOTSEL_FALLBACK_PROMPT, BOOTSEL_PROMPT, NO_REBOOT_PROMPT,
@@ -12,11 +13,20 @@ use core_phy::{
 };
 
 use crate::state::{ConfirmGate, ConfirmKind, Confirmed};
+use crate::theme::{SPACING_LG, SPACING_MD, SPACING_SM};
+use crate::widgets;
+
+/// 下拉框中表示“保持设备原值”的选项。
+const KEEP_LABEL: &str = "不修改";
 
 /// EF_PHY 工作区状态机。
 #[derive(Debug)]
 pub struct PhyWorkspace {
     pub description: Option<PhyDescription>,
+    /// LED 驱动；`None` = 不修改。
+    pub led_driver: Option<LedDriver>,
+    /// 色彩顺序；`None` = 不修改。
+    pub led_order: Option<ColorOrder>,
     pub brightness: String,
     pub led_gpio: String,
     pub button_timeout: String,
@@ -30,6 +40,8 @@ impl Default for PhyWorkspace {
     fn default() -> Self {
         Self {
             description: None,
+            led_driver: None,
+            led_order: None,
             brightness: String::new(),
             led_gpio: String::new(),
             button_timeout: String::new(),
@@ -52,12 +64,39 @@ fn parse_u8(text: &str, field: &str) -> Result<Option<u8>, String> {
         .map_err(|_| format!("{field} 必须是 0-255 的整数"))
 }
 
+/// LED 驱动下拉框的显示文本（`None` = 不修改）。
+fn driver_label(value: Option<LedDriver>) -> String {
+    match value {
+        None => KEEP_LABEL.to_owned(),
+        Some(driver) => format!("{} (0x{:02X})", driver.name(), driver.id()),
+    }
+}
+
+/// 色彩顺序下拉框的显示文本（`None` = 不修改）。
+fn order_label(value: Option<ColorOrder>) -> String {
+    match value {
+        None => KEEP_LABEL.to_owned(),
+        Some(order) => format!("{} ({})", order.name(), order.id()),
+    }
+}
+
 impl PhyWorkspace {
     /// 读取并解析当前 EF_PHY，同时把可编辑字段填入表单。
     pub fn read(&mut self, backend: &mut dyn PhyBackend) -> Result<(), String> {
         let raw = backend.read().map_err(|e| e.to_string())?;
         let bytes = raw.encode().map_err(|e| e.to_string())?;
         let description = describe(&bytes).map_err(|e| e.to_string())?;
+        // LED 驱动/色彩顺序：未知取值时 `led_config()` 返回 None，保持“不修改”。
+        match description.led_config() {
+            Some(config) => {
+                self.led_driver = Some(config.driver);
+                self.led_order = config.order;
+            }
+            None => {
+                self.led_driver = None;
+                self.led_order = None;
+            }
+        }
         self.brightness = description
             .field(TAG_LED_BRIGHTNESS)
             .and_then(|f| f.value.first())
@@ -80,10 +119,11 @@ impl PhyWorkspace {
 
     pub fn updates(&self) -> Result<PhyUpdates, String> {
         Ok(PhyUpdates {
+            led_driver: self.led_driver,
+            led_order: self.led_order,
             brightness: parse_u8(&self.brightness, "亮度")?,
             led_gpio: parse_u8(&self.led_gpio, "LED GPIO")?,
             button_timeout: parse_u8(&self.button_timeout, "按键超时")?,
-            ..PhyUpdates::default()
         })
     }
 
@@ -199,7 +239,7 @@ impl PhyWorkspace {
 // ---------------------------------------------------------------------------
 
 pub fn ui(state: &mut PhyWorkspace, backend: &mut dyn PhyBackend, ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
+    widgets::toolbar(ui, |ui| {
         if ui.button("读取 EF_PHY").clicked() {
             if let Err(error) = state.read(backend) {
                 state.status = error;
@@ -209,70 +249,206 @@ pub fn ui(state: &mut PhyWorkspace, backend: &mut dyn PhyBackend, ui: &mut egui:
     });
 
     if let Some(description) = &state.description {
-        ui.add_space(6.0);
-        egui::Grid::new("phy-fields")
-            .num_columns(3)
-            .striped(true)
-            .show(ui, |ui| {
-                for header in ["字段", "值 (hex)", "说明"] {
-                    ui.label(egui::RichText::new(header).strong());
-                }
-                ui.end_row();
-                for field in &description.fields {
-                    ui.label(field.name);
-                    ui.label(hex::encode(&field.value));
-                    ui.label(field.detail.as_deref().unwrap_or("-"));
+        ui.add_space(SPACING_MD);
+        widgets::card(ui, "phy-fields", "🧩", "EF_PHY 字段", |ui| {
+            egui::Grid::new("phy-fields-grid")
+                .num_columns(3)
+                .striped(true)
+                .spacing([SPACING_LG, SPACING_SM])
+                .show(ui, |ui| {
+                    for header in ["字段", "值 (hex)", "说明"] {
+                        ui.label(egui::RichText::new(header).strong());
+                    }
                     ui.end_row();
-                }
-            });
+                    for field in &description.fields {
+                        ui.label(field.name);
+                        ui.label(hex::encode(&field.value));
+                        ui.label(field.detail.as_deref().unwrap_or("-"));
+                        ui.end_row();
+                    }
+                });
+        });
     }
 
-    ui.add_space(8.0);
-    ui.separator();
-    ui.label(egui::RichText::new("修改字段").strong());
-    ui.horizontal(|ui| {
-        ui.label("LED 亮度");
-        ui.add(egui::TextEdit::singleline(&mut state.brightness).desired_width(48.0));
-        ui.label("LED GPIO");
-        ui.add(egui::TextEdit::singleline(&mut state.led_gpio).desired_width(48.0));
-        ui.label("按键超时");
-        ui.add(egui::TextEdit::singleline(&mut state.button_timeout).desired_width(48.0));
-    });
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut state.dry_run, "仅预览（dry-run）");
-        ui.checkbox(&mut state.reboot_after, "写入后重启");
-        if ui.button("应用修改").clicked() {
-            if let Err(error) = state.apply(backend) {
-                state.status = error;
+    ui.add_space(SPACING_MD);
+    widgets::card(ui, "phy-edit", "✏️", "修改字段", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("LED 亮度");
+            ui.add(egui::TextEdit::singleline(&mut state.brightness).desired_width(48.0));
+            ui.label("LED GPIO");
+            ui.add(egui::TextEdit::singleline(&mut state.led_gpio).desired_width(48.0));
+            ui.label("按键超时");
+            ui.add(egui::TextEdit::singleline(&mut state.button_timeout).desired_width(48.0));
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("LED 驱动");
+            egui::ComboBox::from_id_salt("phy-led-driver")
+                .selected_text(driver_label(state.led_driver))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut state.led_driver, None, KEEP_LABEL);
+                    for driver in LedDriver::ALL {
+                        ui.selectable_value(&mut state.led_driver, Some(driver), driver.name());
+                    }
+                });
+            ui.label("色彩顺序");
+            egui::ComboBox::from_id_salt("phy-led-order")
+                .selected_text(order_label(state.led_order))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut state.led_order, None, KEEP_LABEL);
+                    for order in ColorOrder::ALL {
+                        ui.selectable_value(&mut state.led_order, Some(order), order.name());
+                    }
+                });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut state.dry_run, "仅预览（dry-run）");
+            ui.checkbox(&mut state.reboot_after, "写入后重启");
+            if ui.button("应用修改").clicked() {
+                if let Err(error) = state.apply(backend) {
+                    state.status = error;
+                }
             }
-        }
-        if ui.button("应用 RP2040-Zero 预设").clicked() {
-            if let Err(error) = state.preset_zero(backend) {
-                state.status = error;
+            if ui.button("应用 RP2040-Zero 预设").clicked() {
+                if let Err(error) = state.preset_zero(backend) {
+                    state.status = error;
+                }
             }
-        }
+        });
+        ui.label(
+            egui::RichText::new(
+                "下拉选择“不修改”表示保持设备原值；色彩顺序只在设置 LED 驱动时生效。",
+            )
+            .weak(),
+        );
     });
 
-    ui.add_space(8.0);
-    ui.separator();
-    ui.label(egui::RichText::new("设备控制").strong());
-    ui.horizontal(|ui| {
-        if ui.button("重启设备").clicked() {
-            if let Err(error) = state.reboot(backend) {
-                state.status = error;
+    ui.add_space(SPACING_MD);
+    widgets::card(ui, "phy-control", "🎛", "设备控制", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("重启设备").clicked() {
+                if let Err(error) = state.reboot(backend) {
+                    state.status = error;
+                }
             }
-        }
-        if ui.button("进入 BOOTSEL…").clicked() {
-            state.request_bootsel();
-        }
+            if ui.button("进入 BOOTSEL…").clicked() {
+                state.request_bootsel();
+            }
+        });
     });
 
     if !state.status.is_empty() {
-        ui.add_space(6.0);
+        ui.add_space(SPACING_SM);
         ui.label(&state.status);
     }
 
     if let Some(confirmed) = super::confirm_modal(ui.ctx(), &mut state.confirm) {
         state.handle_confirmed(backend, confirmed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_phy::tlv::{PhyTlv, TAG_LED_DRIVER};
+    use core_phy::FakePhyBackend;
+
+    fn backend_with_led() -> FakePhyBackend {
+        let mut tlv = PhyTlv::new();
+        tlv.set(
+            TAG_LED_DRIVER,
+            vec![LedDriver::Ws2812.id(), ColorOrder::Bgr.id()],
+        );
+        tlv.set(TAG_LED_BRIGHTNESS, vec![15]);
+        FakePhyBackend::new(tlv)
+    }
+
+    #[test]
+    fn read_fills_led_driver_and_order_into_updates() {
+        let mut backend = backend_with_led();
+        let mut ws = PhyWorkspace::default();
+        ws.read(&mut backend).unwrap();
+
+        assert_eq!(ws.led_driver, Some(LedDriver::Ws2812));
+        assert_eq!(ws.led_order, Some(ColorOrder::Bgr));
+        let updates = ws.updates().unwrap();
+        assert_eq!(updates.led_driver, Some(LedDriver::Ws2812));
+        assert_eq!(updates.led_order, Some(ColorOrder::Bgr));
+    }
+
+    #[test]
+    fn write_driver_and_order_roundtrips() {
+        let mut backend = FakePhyBackend::empty();
+        let mut ws = PhyWorkspace {
+            led_driver: Some(LedDriver::Pico),
+            led_order: Some(ColorOrder::Rgb),
+            reboot_after: false,
+            ..PhyWorkspace::default()
+        };
+
+        ws.apply(&mut backend).unwrap();
+        assert_eq!(backend.writes().len(), 1);
+        assert_eq!(backend.reboots(), 0);
+
+        ws.read(&mut backend).unwrap();
+        assert_eq!(ws.led_driver, Some(LedDriver::Pico));
+        assert_eq!(ws.led_order, Some(ColorOrder::Rgb));
+        let config = ws.description.as_ref().unwrap().led_config().unwrap();
+        assert_eq!(config.driver, LedDriver::Pico);
+        assert_eq!(config.order, Some(ColorOrder::Rgb));
+    }
+
+    #[test]
+    fn unselected_driver_and_order_are_not_in_updates() {
+        let empty = PhyWorkspace::default().updates().unwrap();
+        assert!(empty.led_driver.is_none());
+        assert!(empty.led_order.is_none());
+        assert!(empty.is_empty(), "空表单不应产生任何更新");
+
+        // 读取后手动改回“不修改”：不进入 updates。
+        let mut backend = backend_with_led();
+        let mut ws = PhyWorkspace::default();
+        ws.read(&mut backend).unwrap();
+        ws.led_driver = None;
+        ws.led_order = None;
+        let updates = ws.updates().unwrap();
+        assert!(updates.led_driver.is_none());
+        assert!(updates.led_order.is_none());
+    }
+
+    #[test]
+    fn read_without_led_driver_keeps_unmodified() {
+        let mut tlv = PhyTlv::new();
+        tlv.set(TAG_LED_BRIGHTNESS, vec![9]);
+        let mut backend = FakePhyBackend::new(tlv);
+        let mut ws = PhyWorkspace::default();
+        ws.read(&mut backend).unwrap();
+
+        assert_eq!(ws.led_driver, None);
+        assert_eq!(ws.led_order, None);
+    }
+
+    #[test]
+    fn unknown_led_driver_is_never_rewritten() {
+        // 未知驱动 id：led_config() 返回 None，表单保持“不修改”，避免覆盖固件新值。
+        let mut tlv = PhyTlv::new();
+        tlv.set(TAG_LED_DRIVER, vec![0x42]);
+        tlv.set(TAG_LED_BRIGHTNESS, vec![7]);
+        let mut backend = FakePhyBackend::new(tlv);
+        let mut ws = PhyWorkspace::default();
+        ws.read(&mut backend).unwrap();
+
+        assert_eq!(ws.led_driver, None);
+        assert_eq!(ws.led_order, None);
+        let updates = ws.updates().unwrap();
+        assert!(updates.led_driver.is_none());
+        assert!(updates.led_order.is_none());
+    }
+
+    #[test]
+    fn dropdown_labels_show_keep_and_values() {
+        assert_eq!(driver_label(None), KEEP_LABEL);
+        assert_eq!(driver_label(Some(LedDriver::Ws2812)), "ws2812 (0x03)");
+        assert_eq!(order_label(None), KEEP_LABEL);
+        assert_eq!(order_label(Some(ColorOrder::Grb)), "GRB (2)");
     }
 }

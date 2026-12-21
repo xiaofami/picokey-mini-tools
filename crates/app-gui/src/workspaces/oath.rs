@@ -2,13 +2,20 @@
 //!
 //! TOTP 的自动刷新由注入的 [`Clock`] 驱动：同一个时间步内不重复计算，
 //! 跨步时自动重新生成；HOTP 计数器**只在用户手动点击时**推进。
+//!
+//! 批量验证码（[`OathWorkspace::generate_all`]）只计算 TOTP 账户：HOTP 每算一次
+//! 就会消耗一个一次性计数器，GUI 不做隐式推进，仍由用户在选中账户上手动生成。
 
-use core_oath::card::{CcidCard, OathCard, OathCredential, OathCredentialSpec};
+use std::collections::BTreeMap;
+
+use core_oath::card::{CcidCard, OathCard, OathCode, OathCredential, OathCredentialSpec};
 use core_oath::otp::{remaining_seconds, totp_step, OathAlgorithm, OathKind};
 use core_oath::{DEFAULT_PERIOD, PERIOD_HINT, RESET_CONFIRM_TEXT, RESET_PROMPT};
 use zeroize::Zeroizing;
 
 use crate::state::{Clock, ConfirmGate, ConfirmKind, Confirmed, SecretInput};
+use crate::theme::SPACING_SM;
+use crate::widgets;
 
 /// 最近生成的验证码（仅内存；`Debug` 隐藏验证码）。
 pub struct CodeView {
@@ -42,6 +49,18 @@ impl CodeView {
     }
 }
 
+impl From<OathCode> for CodeView {
+    fn from(code: OathCode) -> Self {
+        Self {
+            name: code.name,
+            code: code.code,
+            kind: code.kind,
+            remaining: code.remaining,
+            counter: code.counter,
+        }
+    }
+}
+
 /// OATH 工作区状态机。
 #[derive(Debug)]
 pub struct OathWorkspace {
@@ -51,6 +70,8 @@ pub struct OathWorkspace {
     pub name: String,
     pub secret: SecretInput,
     pub secret_is_hex: bool,
+    /// 新增账户时是否要求触摸确认（写入 YKOATH 的 touch 属性）。
+    pub touch: bool,
     pub kind: OathKind,
     pub algorithm: OathAlgorithm,
     pub digits: u8,
@@ -60,6 +81,10 @@ pub struct OathWorkspace {
     pub credentials: Vec<OathCredential>,
     pub selected: Option<String>,
     pub code: Option<CodeView>,
+    /// 全部 TOTP 账户的验证码（按账户名排序；只含屏幕显示，不写日志）。
+    pub all_codes: BTreeMap<String, CodeView>,
+    /// `all_codes` 对应的时间步与周期；窗口变化时 [`OathWorkspace::tick`] 重算。
+    all_codes_window: Option<(u64, u32)>,
     pub last_step: Option<u64>,
     pub rename_from: String,
     pub rename_to: String,
@@ -76,6 +101,7 @@ impl Default for OathWorkspace {
             name: String::new(),
             secret: SecretInput::default(),
             secret_is_hex: false,
+            touch: false,
             kind: OathKind::Totp,
             algorithm: OathAlgorithm::Sha1,
             digits: 6,
@@ -85,6 +111,8 @@ impl Default for OathWorkspace {
             credentials: Vec::new(),
             selected: None,
             code: None,
+            all_codes: BTreeMap::new(),
+            all_codes_window: None,
             last_step: None,
             rename_from: String::new(),
             rename_to: String::new(),
@@ -132,6 +160,10 @@ impl OathWorkspace {
 
     pub fn refresh_list<C: CcidCard>(&mut self, card: &mut OathCard<C>) -> Result<(), String> {
         self.credentials = card.list().map_err(|e| e.to_string())?;
+        // 已删除/重命名的账户不再保留旧验证码。
+        let names: Vec<&str> = self.credentials.iter().map(|c| c.name.as_str()).collect();
+        self.all_codes
+            .retain(|name, _| names.contains(&name.as_str()));
         if self
             .selected
             .as_ref()
@@ -152,25 +184,30 @@ impl OathWorkspace {
                 .map_err(|e| e.to_string())?;
             self.uri.clear();
         } else {
-            if self.name.trim().is_empty() {
-                return Err("请输入账户名".to_owned());
-            }
-            let spec = OathCredentialSpec::from_secret_text(
-                self.name.trim(),
-                self.secret.value(),
-                self.secret_is_hex,
-                self.kind,
-                self.algorithm,
-                self.digits,
-                self.counter,
-                false,
-            )
-            .map_err(|e| e.to_string())?;
+            let spec = self.credential_spec()?;
             card.add(&spec).map_err(|e| e.to_string())?;
             self.secret.clear();
         }
         self.status = "账户已保存".to_owned();
         self.refresh_list(card)
+    }
+
+    /// 由当前表单构造凭据参数（touch 属性随表单传入）。
+    fn credential_spec(&self) -> Result<OathCredentialSpec, String> {
+        if self.name.trim().is_empty() {
+            return Err("请输入账户名".to_owned());
+        }
+        OathCredentialSpec::from_secret_text(
+            self.name.trim(),
+            self.secret.value(),
+            self.secret_is_hex,
+            self.kind,
+            self.algorithm,
+            self.digits,
+            self.counter,
+            self.touch,
+        )
+        .map_err(|e| e.to_string())
     }
 
     pub fn rename<C: CcidCard>(&mut self, card: &mut OathCard<C>) -> Result<(), String> {
@@ -211,6 +248,7 @@ impl OathWorkspace {
                     match card.delete(&name) {
                         Ok(()) => {
                             self.status = format!("已删除账户 {name}");
+                            self.all_codes.remove(&name);
                             if self.selected.as_deref() == Some(name.as_str()) {
                                 self.selected = None;
                                 self.code = None;
@@ -227,6 +265,8 @@ impl OathWorkspace {
                     self.credentials.clear();
                     self.selected = None;
                     self.code = None;
+                    self.all_codes.clear();
+                    self.all_codes_window = None;
                     self.last_step = None;
                     self.status = "OATH 数据已清空".to_owned();
                 }
@@ -261,21 +301,60 @@ impl OathWorkspace {
             OathKind::Totp => Some(totp_step(unix_time, self.period)),
             OathKind::Hotp => None,
         };
-        self.code = Some(CodeView {
-            name: code.name,
-            code: code.code,
-            kind: code.kind,
-            remaining: code.remaining,
-            counter: code.counter,
-        });
         // 日志只记录类型与账户名，不记录验证码。
         self.status = format!("已生成 {} 验证码（账户已脱敏显示）", code.kind.name());
+        self.code = Some(CodeView::from(code));
         Ok(())
+    }
+
+    /// 为全部 TOTP 账户生成验证码；HOTP 只计数并提示，绝不消耗计数器。
+    pub fn generate_all<C: CcidCard>(
+        &mut self,
+        card: &mut OathCard<C>,
+        unix_time: u64,
+    ) -> Result<(), String> {
+        let mut codes = BTreeMap::new();
+        let mut hotp_count = 0usize;
+        let mut first_error: Option<String> = None;
+        for credential in &self.credentials {
+            match credential.kind {
+                OathKind::Totp => match card.code_at(&credential.name, self.period, unix_time) {
+                    Ok(code) => {
+                        codes.insert(code.name.clone(), CodeView::from(code));
+                    }
+                    Err(error) => {
+                        first_error.get_or_insert_with(|| error.to_string());
+                    }
+                },
+                OathKind::Hotp => hotp_count += 1,
+            }
+        }
+        self.all_codes = codes;
+        self.all_codes_window = Some((totp_step(unix_time, self.period), self.period));
+
+        let mut status = format!("已生成 {} 个 TOTP 验证码", self.all_codes.len());
+        if hotp_count > 0 {
+            status.push_str(&format!(
+                "；{hotp_count} 个 HOTP 账户需选中后手动生成（批量操作不推进计数器）"
+            ));
+        }
+        if let Some(error) = &first_error {
+            status.push_str(&format!("；部分账户失败：{error}"));
+        }
+        self.status = status;
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     /// 每帧调用：TOTP 跨时间步自动刷新，同一时间步只更新剩余秒数；
     /// HOTP 永不自动推进计数器。
     pub fn tick<C: CcidCard>(&mut self, card: &mut OathCard<C>, clock: &dyn Clock) {
+        let now = clock.unix_now();
+        if !self.all_codes.is_empty() {
+            self.tick_all_codes(card, now);
+        }
         let Some(selected) = self.selected.clone() else {
             return;
         };
@@ -287,7 +366,6 @@ impl OathWorkspace {
         });
         match kind {
             Some(OathKind::Totp) => {
-                let now = clock.unix_now();
                 let step = totp_step(now, self.period);
                 if self.last_step != Some(step) {
                     if let Err(error) = self.generate_name(card, &selected, now) {
@@ -302,6 +380,33 @@ impl OathWorkspace {
             }
             None => {}
         }
+    }
+
+    /// 批量验证码的 TOTP 刷新：只在时间步/周期变化时重算，永不触碰 HOTP。
+    fn tick_all_codes<C: CcidCard>(&mut self, card: &mut OathCard<C>, unix_time: u64) {
+        let window = (totp_step(unix_time, self.period), self.period);
+        if self.all_codes_window == Some(window) {
+            for code in self.all_codes.values_mut() {
+                if code.kind == OathKind::Totp {
+                    code.remaining = Some(remaining_seconds(unix_time, self.period));
+                }
+            }
+            return;
+        }
+        let names: Vec<String> = self.all_codes.keys().cloned().collect();
+        for name in names {
+            match card.code_at(&name, self.period, unix_time) {
+                Ok(code) => {
+                    self.all_codes
+                        .insert(code.name.clone(), CodeView::from(code));
+                }
+                Err(error) => {
+                    self.all_codes.remove(&name);
+                    self.status = format!("刷新 {name} 验证码失败：{error}");
+                }
+            }
+        }
+        self.all_codes_window = Some(window);
     }
 
     /// 手动推进 HOTP 计数器（只有用户点击才会调用）。
@@ -360,6 +465,41 @@ impl OathWorkspace {
                 .map(|c| c.kind)
         })
     }
+
+    /// 顶部摘要卡字段：来自 SELECT 返回的 [`OathCard::info`] 与账户列表。
+    pub fn summary_rows<C: CcidCard>(&self, card: &OathCard<C>) -> Vec<(String, String)> {
+        let info = card.info();
+        vec![
+            (
+                "版本".to_owned(),
+                info.version.clone().unwrap_or_else(|| "未知".to_owned()),
+            ),
+            (
+                "设备名".to_owned(),
+                info.card_name.clone().unwrap_or_else(|| "未知".to_owned()),
+            ),
+            (
+                "读卡器".to_owned(),
+                card.reader_name().unwrap_or("未指定").to_owned(),
+            ),
+            (
+                "access code".to_owned(),
+                if info.access_code_protected() {
+                    "已启用（需验证）"
+                } else {
+                    "未启用"
+                }
+                .to_owned(),
+            ),
+            (
+                "算法".to_owned(),
+                info.algorithm
+                    .map(|algorithm| algorithm.name().to_owned())
+                    .unwrap_or_else(|| "未知".to_owned()),
+            ),
+            ("账户数".to_owned(), self.credentials.len().to_string()),
+        ]
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -374,6 +514,11 @@ pub fn ui<C: CcidCard>(
     ui: &mut egui::Ui,
 ) {
     state.tick(card, clock);
+
+    widgets::card(ui, "oath-summary", "🔑", "OATH 摘要", |ui| {
+        widgets::kv_grid(ui, "oath-summary-grid", &state.summary_rows(card));
+    });
+    ui.add_space(SPACING_SM);
 
     ui.horizontal(|ui| {
         if ui.button("连接 / 刷新").clicked() {
@@ -401,17 +546,28 @@ pub fn ui<C: CcidCard>(
 
     ui.add_space(6.0);
     ui.separator();
-    ui.label(egui::RichText::new("账户列表").strong());
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("账户列表").strong());
+        if ui.button("生成全部").clicked() {
+            let now = clock.unix_now();
+            if let Err(error) = state.generate_all(card, now) {
+                state.status = format!("{}（{error}）", state.status);
+            }
+        }
+        ui.label(
+            egui::RichText::new("批量只生成 TOTP；HOTP 不会自动推进，需选中后手动生成。").weak(),
+        );
+    });
     if state.credentials.is_empty() {
         ui.label(egui::RichText::new("暂无账户（连接后加载）").weak());
     } else {
         let mut select = None;
         let mut delete = None;
         egui::Grid::new("oath-table")
-            .num_columns(4)
+            .num_columns(5)
             .striped(true)
             .show(ui, |ui| {
-                for header in ["账户", "类型", "算法", "操作"] {
+                for header in ["账户", "类型", "算法", "验证码", "操作"] {
                     ui.label(egui::RichText::new(header).strong());
                 }
                 ui.end_row();
@@ -422,6 +578,22 @@ pub fn ui<C: CcidCard>(
                     }
                     ui.label(credential.kind.name());
                     ui.label(credential.algorithm.map(|a| a.name()).unwrap_or("未知"));
+                    // 验证码只显示在屏幕上，不写 status / 日志。
+                    match state.all_codes.get(&credential.name) {
+                        Some(view) => {
+                            ui.label(
+                                egui::RichText::new(view.display_code())
+                                    .monospace()
+                                    .strong(),
+                            );
+                        }
+                        None if credential.kind == OathKind::Hotp => {
+                            ui.label(egui::RichText::new("需手动生成").weak());
+                        }
+                        None => {
+                            ui.label(egui::RichText::new("—").weak());
+                        }
+                    }
                     if ui.small_button("删除…").clicked() {
                         delete = Some(credential.name.clone());
                     }
@@ -490,7 +662,13 @@ pub fn ui<C: CcidCard>(
         }
         ui.label(egui::RichText::new(PERIOD_HINT).weak());
         ui.label("周期");
-        ui.add(egui::DragValue::new(&mut state.period).range(1..=3600));
+        if ui
+            .add(egui::DragValue::new(&mut state.period).range(1..=3600))
+            .changed()
+        {
+            // 周期变了，批量验证码需按新窗口重算。
+            state.all_codes_window = None;
+        }
     });
 
     ui.add_space(8.0);
@@ -543,6 +721,7 @@ pub fn ui<C: CcidCard>(
                 ui.selectable_value(&mut state.digits, 6, "6");
                 ui.selectable_value(&mut state.digits, 8, "8");
             });
+        ui.checkbox(&mut state.touch, "需要触摸（touch）");
         if state.kind == OathKind::Hotp {
             ui.label("计数器");
             ui.add(egui::DragValue::new(&mut state.counter));
@@ -631,5 +810,149 @@ pub fn ui<C: CcidCard>(
 
     if let Some(confirmed) = super::confirm_modal(ui.ctx(), &mut state.confirm) {
         state.handle_confirmed(card, confirmed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_oath::card::INS_PUT;
+    use core_oath::fake::FakeCard;
+
+    use crate::state::FixedClock;
+
+    /// RFC 4226 测试密钥 "12345678901234567890" 的 Base32 形式。
+    const SECRET_B32: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    const SECRET: &[u8] = b"12345678901234567890";
+
+    fn last_put_data_len(card: &OathCard<FakeCard>) -> usize {
+        card.card()
+            .apdu_log()
+            .iter()
+            .rev()
+            .find(|apdu| apdu.ins == INS_PUT)
+            .expect("应有 PUT APDU")
+            .data_len
+    }
+
+    fn row_value<'a>(rows: &'a [(String, String)], key: &str) -> &'a str {
+        rows.iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+            .expect("缺少摘要字段")
+    }
+
+    #[test]
+    fn add_saves_touch_flag() {
+        let mut card = OathCard::new(FakeCard::new());
+        card.connect().unwrap();
+        let mut ws = OathWorkspace {
+            name: "touchy".into(),
+            ..OathWorkspace::default()
+        };
+        ws.secret.set(SECRET_B32);
+        ws.add(&mut card).unwrap();
+        let plain = last_put_data_len(&card);
+
+        ws.secret.set(SECRET_B32);
+        ws.touch = true;
+        assert!(ws.credential_spec().unwrap().touch);
+        ws.add(&mut card).unwrap();
+        let touched = last_put_data_len(&card);
+        assert_eq!(
+            touched,
+            plain + 3,
+            "touch 属性（tag+len+value）应写入 PUT 载荷"
+        );
+    }
+
+    #[test]
+    fn generate_all_only_fills_totp_and_keeps_hotp_counter() {
+        let mut fake = FakeCard::new().with_time(59);
+        fake.add_totp("totp", SECRET, OathAlgorithm::Sha1, 6);
+        fake.add_hotp("hotp", SECRET, OathAlgorithm::Sha1, 6, 7);
+        let mut card = OathCard::new(fake);
+        let mut ws = OathWorkspace::default();
+        ws.connect(&mut card).unwrap();
+
+        ws.generate_all(&mut card, 59).unwrap();
+        assert!(ws.all_codes.contains_key("totp"));
+        assert!(!ws.all_codes.contains_key("hotp"));
+        assert_eq!(
+            card.card().counter_of("hotp"),
+            Some(7),
+            "批量生成不得推进 HOTP"
+        );
+        assert!(ws.status.contains("HOTP"), "应提示 HOTP 需手动生成");
+    }
+
+    #[test]
+    fn tick_refreshes_all_totp_only_on_window_change() {
+        let mut fake = FakeCard::new().with_time(59);
+        fake.add_totp("totp", SECRET, OathAlgorithm::Sha1, 6);
+        fake.add_hotp("hotp", SECRET, OathAlgorithm::Sha1, 6, 5);
+        let mut card = OathCard::new(fake);
+        let mut ws = OathWorkspace::default();
+        ws.connect(&mut card).unwrap();
+        ws.generate_all(&mut card, 59).unwrap();
+        let first = ws.all_codes["totp"].display_code().to_owned();
+
+        let clock = FixedClock::new(59);
+        ws.tick(&mut card, &clock);
+        assert_eq!(ws.all_codes["totp"].display_code(), first, "同一步不重算");
+        assert_eq!(ws.all_codes["totp"].remaining, Some(1));
+
+        clock.set(60);
+        ws.tick(&mut card, &clock);
+        assert_ne!(ws.all_codes["totp"].display_code(), first, "跨步刷新 TOTP");
+        assert_eq!(ws.all_codes["totp"].remaining, Some(30));
+        assert_eq!(
+            card.card().counter_of("hotp"),
+            Some(5),
+            "tick 永不推进 HOTP"
+        );
+    }
+
+    #[test]
+    fn summary_rows_show_info_and_account_count() {
+        let mut card = OathCard::new(FakeCard::new());
+        card.connect().unwrap();
+        let mut ws = OathWorkspace {
+            name: "a".into(),
+            ..Default::default()
+        };
+        ws.secret.set(SECRET_B32);
+        ws.add(&mut card).unwrap();
+
+        let rows = ws.summary_rows(&card);
+        assert_eq!(row_value(&rows, "版本"), "3.7.3");
+        assert_eq!(row_value(&rows, "设备名"), "Pico OATH");
+        assert_eq!(row_value(&rows, "读卡器"), "未指定");
+        assert_eq!(row_value(&rows, "access code"), "未启用");
+        assert_eq!(row_value(&rows, "算法"), "SHA1");
+        assert_eq!(row_value(&rows, "账户数"), "1");
+
+        let mut locked = OathCard::new(FakeCard::with_access_code("code"));
+        locked.connect().unwrap();
+        let rows = OathWorkspace::default().summary_rows(&locked);
+        assert!(row_value(&rows, "access code").contains("已启用"));
+    }
+
+    #[test]
+    fn codes_never_enter_status() {
+        let mut fake = FakeCard::new().with_time(59);
+        fake.add_totp("totp", SECRET, OathAlgorithm::Sha1, 6);
+        let mut card = OathCard::new(fake);
+        let mut ws = OathWorkspace::default();
+        ws.connect(&mut card).unwrap();
+
+        ws.generate_all(&mut card, 59).unwrap();
+        let batch = ws.all_codes["totp"].display_code().to_owned();
+        assert!(!ws.status.contains(&batch), "批量验证码不得写入 status");
+
+        ws.selected = Some("totp".into());
+        ws.generate_selected(&mut card, 59).unwrap();
+        let single = ws.code.as_ref().unwrap().display_code().to_owned();
+        assert!(!ws.status.contains(&single), "单个验证码不得写入 status");
     }
 }

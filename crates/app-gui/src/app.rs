@@ -1,17 +1,21 @@
 use egui::{self, RichText};
 
-use crate::dashboard::{DashboardSnapshot, ProbeSource};
+use crate::dashboard::{self, DashboardSnapshot, OverviewSummary, ProbeSource};
 use crate::notifications::{NotificationRing, NotifyLevel};
 use crate::state::SystemClock;
-use crate::theme::{self, LayoutBreakpoints, ThemeMode};
-use crate::widgets::{self, ConfirmDialog, StatusBarState};
+use crate::theme::{
+    self, LayoutBreakpoints, ThemeMode, FONT_BODY, FONT_CAPTION, FONT_SECTION, SPACING_MD,
+    SPACING_SM, SPACING_XS,
+};
+use crate::widgets::{self, BadgeTone, ConfirmDialog, StatusBarState};
 use crate::workspaces::{self, BackendProbeSource, WorkspaceDeps, Workspaces};
 
-/// 工作区路由。后续 T5 在对应分支接入真实页面。
+/// 工作区路由。顺序即路由索引（[`Workspace::ALL`]），必须保持稳定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Workspace {
     #[default]
     Dashboard,
+    DeviceInfo,
     PinConfigReset,
     Passkey,
     Oath,
@@ -23,8 +27,10 @@ pub enum Workspace {
 }
 
 impl Workspace {
-    pub const ALL: [Workspace; 9] = [
+    /// 全部工作区（10 项，顺序稳定，与 `index/from_index` 一一对应）。
+    pub const ALL: [Workspace; 10] = [
         Workspace::Dashboard,
+        Workspace::DeviceInfo,
         Workspace::PinConfigReset,
         Workspace::Passkey,
         Workspace::Oath,
@@ -38,7 +44,8 @@ impl Workspace {
     pub fn label(self) -> &'static str {
         match self {
             Workspace::Dashboard => "仪表盘",
-            Workspace::PinConfigReset => "PIN / 配置 / 重置",
+            Workspace::DeviceInfo => "设备信息",
+            Workspace::PinConfigReset => "安全与配置",
             Workspace::Passkey => "Passkey",
             Workspace::Oath => "OATH / TOTP / HOTP",
             Workspace::PhyLed => "EF_PHY / LED",
@@ -49,9 +56,28 @@ impl Workspace {
         }
     }
 
+    /// 导航图标（egui 默认字体可渲染的符号）。
+    pub fn icon(self) -> &'static str {
+        match self {
+            Workspace::Dashboard => "▦",
+            Workspace::DeviceInfo => "🔌",
+            Workspace::PinConfigReset => "🔒",
+            Workspace::Passkey => "🔑",
+            Workspace::Oath => "⏱",
+            Workspace::PhyLed => "💡",
+            Workspace::BackupRestoreFlash => "💾",
+            Workspace::OfflineAudit => "🛠",
+            Workspace::Logs => "📜",
+            Workspace::HelpAbout => "❓",
+        }
+    }
+
     pub fn description(self) -> &'static str {
         match self {
             Workspace::Dashboard => "查看设备、PCSC、工具、审计后端与 OATH 摘要。",
+            Workspace::DeviceInfo => {
+                "只读展示 picokey info 的全部字段（固件、策略、能力、选项与算法）。"
+            }
             Workspace::PinConfigReset => "设置/修改 PIN、查看配置、重置设备（需强确认）。",
             Workspace::Passkey => "管理 resident passkey：列表、搜索与删除。",
             Workspace::Oath => "管理 OATH/TOTP/HOTP 账户、验证码与 access code。",
@@ -74,7 +100,51 @@ impl Workspace {
             .copied()
             .unwrap_or(Workspace::Dashboard)
     }
+
+    /// 该页所属的导航分组标题（用于面包屑）。
+    pub fn group_title(self) -> &'static str {
+        NAV_GROUPS
+            .iter()
+            .find(|group| group.items.contains(&self))
+            .map(|group| group.title)
+            .unwrap_or("概览")
+    }
 }
+
+/// 侧栏导航分组（纯数据，便于测试不变量）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NavGroup {
+    pub title: &'static str,
+    pub items: &'static [Workspace],
+}
+
+/// 全部分组：并集等于 [`Workspace::ALL`]，每组非空且无重复。
+pub const NAV_GROUPS: [NavGroup; 6] = [
+    NavGroup {
+        title: "概览",
+        items: &[Workspace::Dashboard],
+    },
+    NavGroup {
+        title: "设备",
+        items: &[Workspace::DeviceInfo, Workspace::PinConfigReset],
+    },
+    NavGroup {
+        title: "凭据",
+        items: &[Workspace::Passkey, Workspace::Oath],
+    },
+    NavGroup {
+        title: "硬件与备份",
+        items: &[Workspace::PhyLed, Workspace::BackupRestoreFlash],
+    },
+    NavGroup {
+        title: "工具",
+        items: &[Workspace::OfflineAudit, Workspace::Logs],
+    },
+    NavGroup {
+        title: "帮助",
+        items: &[Workspace::HelpAbout],
+    },
+];
 
 /// 应用状态（可测试）。
 pub struct AppState {
@@ -182,7 +252,7 @@ impl PicoKeyApp {
         }
         state.notifications.push(
             NotifyLevel::Info,
-            "欢迎使用 PicoKey GUI。按 r 刷新仪表盘，按 q 退出。",
+            "欢迎使用 PicoKey GUI。按 r 刷新当前页，按 t 切换主题，按 q 退出。",
         );
         Self {
             state,
@@ -236,11 +306,10 @@ impl PicoKeyApp {
             }
         });
         if refresh {
-            self.state.refresh_dashboard(self.probe.as_ref());
+            self.refresh_current();
         }
         if toggle_theme {
-            self.state.toggle_theme();
-            theme::apply_theme(ctx, self.state.theme);
+            self.toggle_theme(ctx);
         }
         if quit {
             self.state.confirm_exit = Some(ConfirmDialog::new(
@@ -250,6 +319,42 @@ impl PicoKeyApp {
         }
     }
 
+    /// 切换深浅主题并立即应用（快捷键 `t` 与顶栏按钮共用）。
+    fn toggle_theme(&mut self, ctx: &egui::Context) {
+        self.state.toggle_theme();
+        theme::apply_theme(ctx, self.state.theme);
+    }
+
+    /// 刷新当前页：仪表盘刷新探测、设备信息页重新读取设备；
+    /// 其余页面各自有页内刷新按钮，全局快捷键不做隐式设备访问。
+    fn refresh_current(&mut self) {
+        match self.state.active {
+            Workspace::Dashboard => self.state.refresh_dashboard(self.probe.as_ref()),
+            Workspace::DeviceInfo => {
+                self.workspaces.device_info.load(self.deps.device.as_mut());
+                self.state.status.left = "设备信息已刷新".to_owned();
+                self.state
+                    .push_log(NotifyLevel::Info, "刷新设备信息".to_owned());
+            }
+            _ => {
+                self.state.status.left =
+                    format!("{}：请使用页内刷新按钮", self.state.active.label());
+            }
+        }
+    }
+
+    /// 已连接的真实后端数与后端总数。
+    fn backend_counts(&self) -> (usize, usize) {
+        let total = self.deps.backends.len();
+        let real = self
+            .deps
+            .backends
+            .iter()
+            .filter(|backend| backend.real)
+            .count();
+        (real, total)
+    }
+
     fn render_sidebar(&mut self, ui: &mut egui::Ui) {
         let width = theme::sidebar_width(ui.ctx().viewport_rect().width(), self.state.breakpoints);
         let ctx = ui.ctx().clone();
@@ -257,100 +362,218 @@ impl PicoKeyApp {
             .resizable(false)
             .exact_size(width)
             .show(ui, |ui| {
-                ui.add_space(8.0);
-                ui.heading(RichText::new("PicoKey GUI").strong());
-                ui.label(RichText::new("原生 Rust 管理工具").weak());
+                let tokens = widgets::current_tokens(ui);
+                ui.add_space(SPACING_SM);
+                ui.label(
+                    RichText::new("PicoKey GUI")
+                        .size(FONT_SECTION)
+                        .strong()
+                        .color(tokens.text),
+                );
+                ui.label(
+                    RichText::new("原生 Rust 管理工具")
+                        .size(FONT_CAPTION)
+                        .color(tokens.text_secondary),
+                );
+                let (real, total) = self.backend_counts();
                 if self.deps.demo {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(220, 170, 60),
-                        "演示后端：不连接真实设备",
-                    );
+                    widgets::badge(ui, "演示后端：不连接真实设备", BadgeTone::Warning);
                 } else {
-                    let real = self.deps.backends.iter().filter(|b| b.real).count();
-                    ui.colored_label(
-                        egui::Color32::from_rgb(90, 180, 120),
-                        format!("硬件后端：{real} / {} 项已连接", self.deps.backends.len()),
-                    );
+                    let tone = if real == total {
+                        BadgeTone::Success
+                    } else if real == 0 {
+                        BadgeTone::Neutral
+                    } else {
+                        BadgeTone::Warning
+                    };
+                    widgets::badge(ui, &format!("硬件后端：{real} / {total} 项已连接"), tone);
                 }
                 ui.separator();
 
-                for ws in Workspace::ALL {
-                    let selected = self.state.active == ws;
-                    let text = if selected {
-                        RichText::new(format!("▶ {}", ws.label())).strong()
-                    } else {
-                        RichText::new(ws.label())
-                    };
-                    if ui.selectable_label(selected, text).clicked() {
-                        self.state.navigate(ws);
+                // 分组导航：组标题小字，组内整行可点。
+                for group in NAV_GROUPS {
+                    ui.add_space(SPACING_MD);
+                    ui.label(
+                        RichText::new(group.title)
+                            .size(FONT_CAPTION)
+                            .strong()
+                            .color(tokens.text_secondary),
+                    );
+                    ui.add_space(SPACING_XS);
+                    for workspace in group.items {
+                        let selected = self.state.active == *workspace;
+                        if widgets::nav_item(ui, workspace.icon(), workspace.label(), selected)
+                            .clicked()
+                        {
+                            self.state.navigate(*workspace);
+                        }
                     }
                 }
 
+                ui.add_space(SPACING_MD);
                 ui.separator();
-                ui.label(RichText::new("快捷键").strong());
-                ui.label("r：刷新仪表盘");
-                ui.label("t：切换主题");
-                ui.label("q：退出");
+                ui.label(
+                    RichText::new("快捷键")
+                        .size(FONT_CAPTION)
+                        .strong()
+                        .color(tokens.text),
+                );
+                for hint in ["r：刷新当前页", "t：切换主题", "q：退出"] {
+                    ui.label(
+                        RichText::new(hint)
+                            .size(FONT_CAPTION)
+                            .color(tokens.text_secondary),
+                    );
+                }
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.add_space(8.0);
-                    let mode_label = format!("主题：{}", self.state.theme.label());
+                    ui.add_space(SPACING_SM);
+                    let mode_label = format!("主题：{}（t）", self.state.theme.label());
                     if ui.button(mode_label).clicked() {
-                        self.state.toggle_theme();
-                        theme::apply_theme(&ctx, self.state.theme);
+                        self.toggle_theme(&ctx);
                     }
-                    ui.label(RichText::new("敏感值不写入日志").weak());
+                    ui.label(
+                        RichText::new("敏感值不写入日志")
+                            .size(FONT_CAPTION)
+                            .color(tokens.text_secondary),
+                    );
                 });
             });
     }
 
+    /// 顶栏：面包屑（分组 › 页面名）+ 右侧全局动作（刷新当前页、主题切换）。
+    fn render_top_bar(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        egui::Panel::top("top-bar").show(ui, |ui| {
+            let tokens = widgets::current_tokens(ui);
+            ui.add_space(SPACING_XS);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(self.state.active.group_title())
+                        .size(FONT_CAPTION)
+                        .color(tokens.text_secondary),
+                );
+                ui.label(
+                    RichText::new("›")
+                        .size(FONT_CAPTION)
+                        .color(tokens.text_secondary),
+                );
+                ui.label(
+                    RichText::new(self.state.active.label())
+                        .size(FONT_BODY)
+                        .strong()
+                        .color(tokens.text),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let theme_label = format!("主题：{}（t）", self.state.theme.label());
+                    if ui.button(theme_label).clicked() {
+                        self.toggle_theme(&ctx);
+                    }
+                    if ui.button("刷新（r）").clicked() {
+                        self.refresh_current();
+                    }
+                });
+            });
+            ui.add_space(SPACING_XS);
+        });
+    }
+
+    /// 底部状态栏：最近状态 + 后端连接数徽章 + 版本。
     fn render_status_bar(&self, ui: &mut egui::Ui) {
         egui::Panel::bottom("status-bar").show(ui, |ui| {
-            ui.add_space(4.0);
-            widgets::status_bar(ui, &self.state.status);
-            ui.add_space(4.0);
+            let tokens = widgets::current_tokens(ui);
+            ui.add_space(SPACING_XS);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(&self.state.status.left)
+                        .size(FONT_CAPTION)
+                        .color(tokens.text),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                            .size(FONT_CAPTION)
+                            .color(tokens.text_secondary),
+                    );
+                    let (real, total) = self.backend_counts();
+                    let tone = if total > 0 && real == total {
+                        BadgeTone::Success
+                    } else if real == 0 {
+                        BadgeTone::Neutral
+                    } else {
+                        BadgeTone::Warning
+                    };
+                    widgets::badge(ui, &format!("后端 {real} / {total}"), tone);
+                    if !self.state.status.right.is_empty() {
+                        ui.label(
+                            RichText::new(&self.state.status.right)
+                                .size(FONT_CAPTION)
+                                .color(tokens.text_secondary),
+                        );
+                    }
+                });
+            });
+            ui.add_space(SPACING_XS);
         });
     }
 
     fn render_workspace(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading(self.state.active.label());
-            ui.label(RichText::new(self.state.active.description()).weak());
-            ui.separator();
+            // 长页面（设备信息、OATH、离线工具等）必须可滚动。
+            egui::ScrollArea::vertical()
+                .id_salt("workspace-scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    // 设备信息页自带页头，避免重复标题。
+                    if self.state.active != Workspace::DeviceInfo {
+                        widgets::page_header(
+                            ui,
+                            self.state.active.label(),
+                            self.state.active.description(),
+                        );
+                    }
 
-            match self.state.active {
-                Workspace::Dashboard => self.render_dashboard(ui),
-                Workspace::PinConfigReset => workspaces::ctap::ui_pin_config(
-                    &mut self.workspaces.ctap,
-                    self.deps.device.as_mut(),
-                    ui,
-                ),
-                Workspace::Passkey => workspaces::ctap::ui_passkey(
-                    &mut self.workspaces.ctap,
-                    self.deps.device.as_mut(),
-                    ui,
-                ),
-                Workspace::Oath => workspaces::oath::ui(
-                    &mut self.workspaces.oath,
-                    &mut self.deps.oath,
-                    &SystemClock,
-                    ui,
-                ),
-                Workspace::PhyLed => {
-                    workspaces::phy::ui(&mut self.workspaces.phy, self.deps.phy.as_mut(), ui)
-                }
-                Workspace::BackupRestoreFlash => workspaces::backup::ui(
-                    &mut self.workspaces.backup,
-                    &self.deps.picotool,
-                    !self.deps.demo,
-                    ui,
-                ),
-                Workspace::OfflineAudit => {
-                    workspaces::offline::ui(&mut self.workspaces.offline, ui)
-                }
-                Workspace::Logs => workspaces::log::ui(&self.state.logs, ui),
-                Workspace::HelpAbout => workspaces::help::ui(ui),
-            }
+                    match self.state.active {
+                        Workspace::Dashboard => self.render_dashboard(ui),
+                        Workspace::DeviceInfo => workspaces::device_info::ui(
+                            &mut self.workspaces.device_info,
+                            self.deps.device.as_mut(),
+                            ui,
+                        ),
+                        Workspace::PinConfigReset => workspaces::ctap::ui_pin_config(
+                            &mut self.workspaces.ctap,
+                            self.deps.device.as_mut(),
+                            ui,
+                        ),
+                        Workspace::Passkey => workspaces::ctap::ui_passkey(
+                            &mut self.workspaces.ctap,
+                            self.deps.device.as_mut(),
+                            ui,
+                        ),
+                        Workspace::Oath => workspaces::oath::ui(
+                            &mut self.workspaces.oath,
+                            &mut self.deps.oath,
+                            &SystemClock,
+                            ui,
+                        ),
+                        Workspace::PhyLed => workspaces::phy::ui(
+                            &mut self.workspaces.phy,
+                            self.deps.phy.as_mut(),
+                            ui,
+                        ),
+                        Workspace::BackupRestoreFlash => workspaces::backup::ui(
+                            &mut self.workspaces.backup,
+                            &self.deps.picotool,
+                            !self.deps.demo,
+                            ui,
+                        ),
+                        Workspace::OfflineAudit => {
+                            workspaces::offline::ui(&mut self.workspaces.offline, ui)
+                        }
+                        Workspace::Logs => workspaces::log::ui(&self.state.logs, ui),
+                        Workspace::HelpAbout => workspaces::help::ui(ui),
+                    }
+                });
         });
     }
 
@@ -361,14 +584,46 @@ impl PicoKeyApp {
             }
             ui.label(RichText::new("探测失败会隔离显示，不影响其他项目。").weak());
         });
-        ui.add_space(8.0);
+        ui.add_space(SPACING_MD);
 
+        // 指标卡：设备连接 / PIN 状态 / OATH 账户 / resident 凭据。
+        let summary = self.overview_summary();
+        let cards = dashboard::overview_cards(&self.state.dashboard, &summary);
+        ui.horizontal_wrapped(|ui| {
+            for card in &cards {
+                widgets::metric_card(ui, &card.title, &card.value, &card.hint, card.tone);
+            }
+        });
+
+        ui.add_space(SPACING_MD);
+        widgets::section_header(ui, "快捷操作", "跳转到常用页面");
+        ui.add_space(SPACING_SM);
+        ui.horizontal_wrapped(|ui| {
+            for workspace in [
+                Workspace::DeviceInfo,
+                Workspace::PinConfigReset,
+                Workspace::Passkey,
+                Workspace::Oath,
+                Workspace::BackupRestoreFlash,
+            ] {
+                if ui
+                    .button(format!("{} {}", workspace.icon(), workspace.label()))
+                    .clicked()
+                {
+                    self.state.navigate(workspace);
+                }
+            }
+        });
+
+        ui.add_space(SPACING_MD);
+        widgets::section_header(ui, "后端探测", "失败会隔离显示，不影响其他项目");
+        ui.add_space(SPACING_SM);
         let rows = self.state.dashboard.rows();
         widgets::probe_table(ui, &rows);
 
-        ui.add_space(12.0);
-        ui.separator();
-        ui.label(RichText::new("设备后端（启动时接线结果）").strong());
+        ui.add_space(SPACING_MD);
+        widgets::section_header(ui, "设备后端", "启动时接线结果");
+        ui.add_space(SPACING_SM);
         let backends = self.deps.backend_rows();
         let backend_rows: Vec<(&str, &crate::dashboard::ProbeStatus)> = backends
             .iter()
@@ -376,10 +631,9 @@ impl PicoKeyApp {
             .collect();
         widgets::probe_table(ui, &backend_rows);
 
-        ui.add_space(12.0);
-        ui.separator();
-        ui.label(RichText::new("最近通知").strong());
-        // 只显示最近几条
+        ui.add_space(SPACING_MD);
+        widgets::section_header(ui, "最近操作", "本次会话内存通知（最新在后）");
+        ui.add_space(SPACING_SM);
         let items: Vec<_> = self
             .state
             .notifications
@@ -389,6 +643,23 @@ impl PicoKeyApp {
             .cloned()
             .collect();
         widgets::notifications_panel(ui, items.iter().rev());
+    }
+
+    /// 从各工作区收集只读摘要（不触发任何设备访问）。
+    fn overview_summary(&self) -> OverviewSummary {
+        let ctap = &self.workspaces.ctap;
+        let oath = &self.workspaces.oath;
+        OverviewSummary {
+            pin_set: ctap.info.as_ref().map(|info| info.pin_set()),
+            pin_retries: ctap.retries.map(|retries| retries.retries),
+            // 空列表无法区分“未加载”和“确实为 0”：用占位而不是误报 0。
+            oath_accounts: (!oath.credentials.is_empty()).then_some(oath.credentials.len()),
+            resident_credentials: ctap
+                .metadata
+                .and_then(|metadata| metadata.existing_count)
+                .map(|count| count as usize)
+                .or_else(|| (!ctap.resident.is_empty()).then_some(ctap.resident.len())),
+        }
     }
 
     fn handle_exit_dialog(&mut self, ctx: &egui::Context) {
@@ -412,6 +683,7 @@ impl eframe::App for PicoKeyApp {
         let ctx = ui.ctx().clone();
         self.handle_shortcuts(&ctx);
         self.render_sidebar(ui);
+        self.render_top_bar(ui);
         self.render_status_bar(ui);
         self.render_workspace(ui);
         self.handle_exit_dialog(&ctx);
@@ -530,7 +802,7 @@ fn print_help() {
     println!("无硬件支持的构建（--no-default-features）始终以演示模式运行。");
     println!();
     println!("快捷键:");
-    println!("  r    刷新仪表盘");
+    println!("  r    刷新当前页");
     println!("  t    切换深浅主题");
     println!("  q    退出");
 }
@@ -542,11 +814,51 @@ mod tests {
     #[test]
     fn workspace_labels_are_unique_and_complete() {
         let labels: Vec<_> = Workspace::ALL.iter().map(|w| w.label()).collect();
-        assert_eq!(labels.len(), 9);
+        assert_eq!(labels.len(), 10);
         let mut uniq = labels.clone();
         uniq.sort();
         uniq.dedup();
         assert_eq!(uniq.len(), labels.len());
+        // 旧的“PIN / 配置 / 重置”已更名为“安全与配置”。
+        assert!(labels.contains(&"安全与配置"));
+        assert!(labels.contains(&"设备信息"));
+    }
+
+    #[test]
+    fn nav_groups_cover_all_workspaces_exactly_once() {
+        let mut seen: Vec<Workspace> = Vec::new();
+        for group in NAV_GROUPS {
+            assert!(!group.title.is_empty(), "分组标题不能为空");
+            assert!(!group.items.is_empty(), "分组 {} 不能为空", group.title);
+            for workspace in group.items {
+                assert!(
+                    !seen.contains(workspace),
+                    "{workspace:?} 重复出现在多个分组"
+                );
+                seen.push(*workspace);
+            }
+        }
+        assert_eq!(seen.len(), Workspace::ALL.len());
+        for workspace in Workspace::ALL {
+            assert!(seen.contains(&workspace), "{workspace:?} 不在任何分组中");
+        }
+    }
+
+    #[test]
+    fn workspace_group_title_resolves_to_containing_group() {
+        for workspace in Workspace::ALL {
+            let title = workspace.group_title();
+            let group = NAV_GROUPS
+                .iter()
+                .find(|group| group.title == title)
+                .unwrap_or_else(|| panic!("{workspace:?} 的分组标题 {title} 不存在"));
+            assert!(group.items.contains(&workspace));
+        }
+        assert_eq!(Workspace::Dashboard.group_title(), "概览");
+        assert_eq!(Workspace::DeviceInfo.group_title(), "设备");
+        assert_eq!(Workspace::PinConfigReset.group_title(), "设备");
+        assert_eq!(Workspace::Oath.group_title(), "凭据");
+        assert_eq!(Workspace::HelpAbout.group_title(), "帮助");
     }
 
     #[test]
@@ -591,6 +903,48 @@ mod tests {
         state.refresh_dashboard(&probe);
         assert_eq!(state.dashboard, snap);
         assert!(state.status.left.contains("刷新"));
+    }
+
+    /// 测试用应用：演示后端 + 空探测源，不访问真实设备。
+    fn test_app() -> PicoKeyApp {
+        PicoKeyApp {
+            state: AppState::default(),
+            workspaces: Workspaces::default(),
+            deps: WorkspaceDeps::demo(),
+            probe: Box::new(crate::dashboard::NoopProbeSource),
+        }
+    }
+
+    #[test]
+    fn refresh_current_routes_by_active_workspace() {
+        let mut app = test_app();
+        app.state.active = Workspace::DeviceInfo;
+        app.refresh_current();
+        assert!(app.workspaces.device_info.loaded);
+        assert!(app.state.status.left.contains("设备信息"));
+
+        // 其它页面不做隐式设备访问，只提示使用页内按钮。
+        app.state.active = Workspace::Logs;
+        app.refresh_current();
+        assert!(app.state.status.left.contains("页内刷新"));
+    }
+
+    #[test]
+    fn all_workspaces_render_headless_without_panic() {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx, ThemeMode::Dark);
+        let mut app = test_app();
+        for workspace in Workspace::ALL {
+            app.state.active = workspace;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.render_top_bar(ui);
+                app.render_sidebar(ui);
+                app.render_status_bar(ui);
+                app.render_workspace(ui);
+            });
+            // epaint 的 Drop 断言要求处理纹理增量。
+            output.textures_delta.clear();
+        }
     }
 
     #[test]

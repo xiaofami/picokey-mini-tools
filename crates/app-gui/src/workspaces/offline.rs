@@ -529,9 +529,12 @@ impl OfflineWorkspace {
 // ---------------------------------------------------------------------------
 
 pub fn ui(state: &mut OfflineWorkspace, ui: &mut egui::Ui) {
+    use crate::widgets;
+
     state.poll();
 
-    ui.horizontal(|ui| {
+    // 共享输入：所有离线操作都围绕同一个备份文件。
+    widgets::toolbar(ui, |ui| {
         ui.label("备份文件");
         ui.add(
             egui::TextEdit::singleline(&mut state.backup_path)
@@ -544,140 +547,167 @@ pub fn ui(state: &mut OfflineWorkspace, ui: &mut egui::Ui) {
                 .hint_text("可选，16 位 hex")
                 .desired_width(140.0),
         );
-        if ui.button("读取结构").clicked() {
-            if let Err(error) = state.load_structure() {
-                state.status = error;
+    });
+    ui.add_space(8.0);
+
+    // 1. 结构查看。
+    widgets::card(ui, "offline-structure", "🧱", "结构查看", |ui| {
+        ui.horizontal(|ui| {
+            if ui.button("读取结构").clicked() {
+                if let Err(error) = state.load_structure() {
+                    state.status = error;
+                }
+            }
+            ui.label(egui::RichText::new("只读，无需 PIN。").weak());
+        });
+        match &state.structure {
+            Some(structure) => {
+                widgets::kv_grid(ui, "offline-structure-grid", &structure.rows());
+                let t = widgets::current_tokens(ui);
+                for warning in &structure.warnings {
+                    ui.colored_label(t.warning, warning);
+                }
+            }
+            None => {
+                widgets::empty_state(ui, "🧱", "尚未读取结构摘要");
             }
         }
     });
 
-    if let Some(structure) = &state.structure {
-        ui.add_space(4.0);
-        egui::Grid::new("offline-structure")
-            .num_columns(2)
-            .striped(true)
-            .show(ui, |ui| {
-                for (key, value) in structure.rows() {
-                    ui.label(egui::RichText::new(key).strong());
-                    ui.label(value);
-                    ui.end_row();
+    ui.add_space(8.0);
+
+    // 2. PIN 校验与提取（只显示元数据）。
+    widgets::card(ui, "offline-extract", "🔑", "PIN 校验与提取", |ui| {
+        super::secret_field(ui, "PIN", &mut state.pin, "备份对应设备的 PIN");
+        ui.horizontal(|ui| {
+            if ui.button("提取凭据元数据").clicked() {
+                if let Err(error) = state.extract() {
+                    state.status = error;
+                }
+            }
+            ui.label(egui::RichText::new("只显示元数据；secret/私钥不会进入界面或日志。").weak());
+        });
+        if let Some(extracted) = &state.extracted {
+            ui.add_space(4.0);
+            ui.label(format!("resident：{} 个", extracted.resident.len()));
+            for row in &extracted.resident {
+                ui.label(format!("  {row}"));
+            }
+            ui.label(format!("OATH：{} 个", extracted.oath.len()));
+            for row in &extracted.oath {
+                ui.label(format!("  {row}"));
+            }
+            let t = widgets::current_tokens(ui);
+            for warning in &extracted.warnings {
+                ui.colored_label(t.warning, warning);
+            }
+        }
+    });
+
+    ui.add_space(8.0);
+
+    // 3. 跨设备迁移（离线，不写回设备）。
+    widgets::card(
+        ui,
+        "offline-migrate",
+        "🚚",
+        "跨设备迁移（离线）",
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.label("源 JSON");
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.source_json_path)
+                        .hint_text("picokey-flash-extract/1")
+                        .desired_width(260.0),
+                );
+                ui.label("目标备份");
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.target_backup_path)
+                        .hint_text("/path/to/target.bin")
+                        .desired_width(240.0),
+                );
+            });
+            widgets::danger_card(
+                ui,
+                "offline-migrate-warning",
+                "敏感输出：不会写回设备",
+                |ui| {
+                    ui.label(
+                        "迁移会写出包含凭据的 patched.bin / patched.uf2（权限 0600）；\
+                     请妥善保管输出文件，不要上传或分享。",
+                    );
+                },
+            );
+            ui.horizontal(|ui| {
+                super::secret_field(ui, "目标 PIN", &mut state.target_pin, "目标设备 PIN");
+                super::secret_field(ui, "OATH access code", &mut state.oath_access_code, "可选");
+                ui.label("输出目录");
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.migration_output_dir)
+                        .hint_text("默认=目标备份目录")
+                        .desired_width(200.0),
+                );
+                if ui.button("生成 patched 备份").clicked() {
+                    if let Err(error) = state.migrate() {
+                        state.status = error;
+                    }
                 }
             });
-        if !structure.warnings.is_empty() {
-            for warning in &structure.warnings {
-                ui.colored_label(egui::Color32::from_rgb(220, 170, 60), warning);
-            }
-        }
-    }
-
-    ui.add_space(8.0);
-    ui.separator();
-    ui.label(egui::RichText::new("PIN 校验与提取").strong());
-    super::secret_field(ui, "PIN", &mut state.pin, "备份对应设备的 PIN");
-    ui.horizontal(|ui| {
-        if ui.button("提取凭据元数据").clicked() {
-            if let Err(error) = state.extract() {
-                state.status = error;
-            }
-        }
-        ui.label(egui::RichText::new("只显示元数据；secret/私钥不会进入界面或日志。").weak());
-    });
-    if let Some(extracted) = &state.extracted {
-        ui.label(format!("resident：{} 个", extracted.resident.len()));
-        for row in &extracted.resident {
-            ui.label(format!("  {row}"));
-        }
-        ui.label(format!("OATH：{} 个", extracted.oath.len()));
-        for row in &extracted.oath {
-            ui.label(format!("  {row}"));
-        }
-        for warning in &extracted.warnings {
-            ui.colored_label(egui::Color32::from_rgb(220, 170, 60), warning);
-        }
-    }
-
-    ui.add_space(8.0);
-    ui.separator();
-    ui.label(egui::RichText::new("跨设备迁移（离线）").strong());
-    ui.horizontal(|ui| {
-        ui.label("源 JSON");
-        ui.add(
-            egui::TextEdit::singleline(&mut state.source_json_path)
-                .hint_text("picokey-flash-extract/1")
-                .desired_width(260.0),
-        );
-        ui.label("目标备份");
-        ui.add(
-            egui::TextEdit::singleline(&mut state.target_backup_path)
-                .hint_text("/path/to/target.bin")
-                .desired_width(240.0),
-        );
-    });
-    ui.horizontal(|ui| {
-        super::secret_field(ui, "目标 PIN", &mut state.target_pin, "目标设备 PIN");
-        super::secret_field(ui, "OATH access code", &mut state.oath_access_code, "可选");
-        ui.label("输出目录");
-        ui.add(
-            egui::TextEdit::singleline(&mut state.migration_output_dir)
-                .hint_text("默认=目标备份目录")
-                .desired_width(200.0),
-        );
-        if ui.button("生成 patched 备份").clicked() {
-            if let Err(error) = state.migrate() {
-                state.status = error;
-            }
-        }
-    });
-
-    ui.add_space(8.0);
-    ui.separator();
-    ui.label(
-        egui::RichText::new("PIN 审计（仅限自有备份）")
-            .strong()
-            .color(egui::Color32::from_rgb(220, 90, 90)),
+        },
     );
-    ui.label(ConfirmKind::OfflineAudit.warning());
-    ui.horizontal(|ui| {
-        ui.label("起点");
-        ui.add(egui::TextEdit::singleline(&mut state.audit_start).desired_width(110.0));
-        ui.label("终点");
-        ui.add(egui::TextEdit::singleline(&mut state.audit_end).desired_width(110.0));
-        ui.label("线程");
-        ui.add(egui::DragValue::new(&mut state.audit_threads).range(1..=256));
-        if ui
-            .add_enabled(!state.is_busy(), egui::Button::new("开始审计…"))
-            .clicked()
-        {
-            state.request_audit();
-        }
-        if state.is_busy() {
-            ui.spinner();
-        }
-    });
-    if let Some(progress) = &state.progress {
-        crate::widgets::progress_bar(ui, progress);
-    }
-    if let Some(display) = state.audit_found_display() {
-        ui.horizontal(|ui| {
-            ui.label("候选 PIN：");
-            ui.label(egui::RichText::new(display.as_str()).monospace());
-            if ui
-                .button(if state.audit_visible {
-                    "隐藏"
-                } else {
-                    "显示"
-                })
-                .clicked()
-            {
-                state.audit_visible = !state.audit_visible;
+
+    ui.add_space(8.0);
+
+    // 4. PIN 审计：危险操作，统一用危险区样式。
+    widgets::danger_card(
+        ui,
+        "offline-audit",
+        "PIN 审计（仅限自有备份）",
+        |ui| {
+            ui.label(ConfirmKind::OfflineAudit.warning());
+            ui.horizontal(|ui| {
+                ui.label("起点");
+                ui.add(egui::TextEdit::singleline(&mut state.audit_start).desired_width(110.0));
+                ui.label("终点");
+                ui.add(egui::TextEdit::singleline(&mut state.audit_end).desired_width(110.0));
+                ui.label("线程");
+                ui.add(egui::DragValue::new(&mut state.audit_threads).range(1..=256));
+                if ui
+                    .add_enabled(!state.is_busy(), egui::Button::new("开始审计…"))
+                    .clicked()
+                {
+                    state.request_audit();
+                }
+                if state.is_busy() {
+                    ui.spinner();
+                }
+            });
+            if let Some(progress) = &state.progress {
+                widgets::progress_bar(ui, progress);
             }
-        });
-    } else if let Some(audit) = &state.audit {
-        ui.label(format!(
-            "未找到候选 PIN（尝试 {} 次，用时 {} ms）",
-            audit.tried, audit.elapsed_ms
-        ));
-    }
+            if let Some(display) = state.audit_found_display() {
+                ui.horizontal(|ui| {
+                    ui.label("候选 PIN：");
+                    ui.label(egui::RichText::new(display.as_str()).monospace());
+                    if ui
+                        .button(if state.audit_visible {
+                            "隐藏"
+                        } else {
+                            "显示"
+                        })
+                        .clicked()
+                    {
+                        state.audit_visible = !state.audit_visible;
+                    }
+                });
+            } else if let Some(audit) = &state.audit {
+                ui.label(format!(
+                    "未找到候选 PIN（尝试 {} 次，用时 {} ms）",
+                    audit.tried, audit.elapsed_ms
+                ));
+            }
+        },
+    );
 
     if !state.status.is_empty() {
         ui.add_space(6.0);

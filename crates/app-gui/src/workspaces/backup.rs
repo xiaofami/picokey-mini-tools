@@ -13,7 +13,7 @@ use core_backup::picotool::{
 
 use crate::notifications::{NotificationRing, NotifyLevel};
 use crate::state::{ConfirmGate, ConfirmKind, Confirmed, Task, TaskUpdate};
-use crate::widgets::ProgressState;
+use crate::widgets::{self, BadgeTone, ProgressState};
 
 /// 向导模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -77,6 +77,46 @@ impl WizardStep {
     pub fn is_busy(self) -> bool {
         matches!(self, Self::WaitingBootsel | Self::Running)
     }
+}
+
+/// 向导步骤条的四步（顺序固定）。
+pub const WIZARD_STEPS: [&str; 4] = ["确认", "等待 BOOTSEL", "执行", "完成"];
+
+/// 步骤条中单个步骤的状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepState {
+    /// 尚未到达。
+    Pending,
+    /// 当前步骤。
+    Active,
+    /// 已完成。
+    Done,
+    /// 失败（向导已终止）。
+    Failed,
+}
+
+/// 把向导阶段映射为步骤条状态（纯函数，便于测试）。
+///
+/// 失败时无法精确知道停在哪一步，统一把“执行”标为失败：
+/// 真实错误原因由状态栏文本展示。
+pub fn step_states(step: WizardStep) -> [StepState; 4] {
+    use StepState::{Active, Done, Failed, Pending};
+    match step {
+        WizardStep::Idle => [Pending; 4],
+        WizardStep::Confirm => [Active, Pending, Pending, Pending],
+        WizardStep::WaitingBootsel => [Done, Active, Pending, Pending],
+        WizardStep::Running => [Done, Done, Active, Pending],
+        WizardStep::Done => [Done; 4],
+        WizardStep::Failed => [Done, Done, Failed, Pending],
+    }
+}
+
+/// 是否提供并允许点击“重启设备”按钮。
+///
+/// 只有备份（`picotool save` 后设备仍停在 BOOTSEL）需要手动重启；
+/// 恢复/刷机使用 `picotool load -x` 会自动重启。演示后端必须禁用。
+pub fn can_reboot(mode: BackupMode, step: WizardStep, busy: bool, real_backend: bool) -> bool {
+    mode == BackupMode::Backup && step == WizardStep::Done && !busy && real_backend
 }
 
 /// 后台任务结果（不含任何备份内容）。
@@ -385,6 +425,31 @@ impl BackupWorkspace {
 // UI
 // ---------------------------------------------------------------------------
 
+/// 四步向导步骤条：已完成（绿）、当前（强调色）、失败（红）、未到达（次要色）。
+fn step_bar(ui: &mut egui::Ui, step: WizardStep) {
+    let t = widgets::current_tokens(ui);
+    let states = step_states(step);
+    ui.horizontal_wrapped(|ui| {
+        for (index, (label, state)) in WIZARD_STEPS.iter().zip(states).enumerate() {
+            if index > 0 {
+                ui.label(egui::RichText::new("›").color(t.text_secondary));
+            }
+            let (color, text) = match state {
+                StepState::Pending => (t.text_secondary, (*label).to_owned()),
+                StepState::Active => (t.accent, format!("{label}（进行中）")),
+                StepState::Done => (t.success, format!("✓ {label}")),
+                StepState::Failed => (t.danger, format!("✗ {label}")),
+            };
+            let rich = egui::RichText::new(text).color(color);
+            ui.label(if state == StepState::Active {
+                rich.strong()
+            } else {
+                rich
+            });
+        }
+    });
+}
+
 /// 备份/恢复/刷机页面。
 ///
 /// `runner` 由应用注入；`enabled=false`（演示后端）时禁用会写真实文件的操作。
@@ -407,16 +472,18 @@ pub fn ui(
         ui.label(egui::RichText::new(format!("阶段：{}", state.step.label())).weak());
     });
 
+    ui.add_space(6.0);
+    step_bar(ui, state.step);
+
     if !enabled {
         ui.colored_label(
-            egui::Color32::from_rgb(220, 170, 60),
+            widgets::current_tokens(ui).warning,
             "演示后端：备份/恢复/刷机已禁用（不会写真实文件或访问设备）。",
         );
     }
 
     ui.add_space(6.0);
-    ui.group(|ui| {
-        ui.label(egui::RichText::new("BOOTSEL 提示").strong());
+    widgets::card(ui, "backup-bootsel", "🔌", "BOOTSEL 提示", |ui| {
         ui.label("1. 拔下设备  2. 按住 BOOTSEL/BOOT  3. 插上 USB  4. 出现 RPI-RP2 后松开");
         ui.label(egui::RichText::new(BOOTSEL_HINT).weak());
         if let Some(hint) = &state.bootsel_hint {
@@ -484,16 +551,35 @@ pub fn ui(
     let rows = state.result_rows();
     if !rows.is_empty() {
         ui.add_space(6.0);
-        egui::Grid::new("backup-results")
-            .num_columns(2)
-            .striped(true)
-            .show(ui, |ui| {
-                for (key, value) in rows {
-                    ui.label(egui::RichText::new(key).strong());
-                    ui.label(value);
-                    ui.end_row();
+        widgets::card(ui, "backup-results", "📦", "备份结果", |ui| {
+            widgets::badge(ui, "已完成", BadgeTone::Success);
+            ui.add_space(4.0);
+            widgets::kv_grid(ui, "backup-results-grid", &rows);
+        });
+    }
+
+    // 备份完成后设备仍停在 BOOTSEL：提供手动重启（演示后端禁用）。
+    if state.mode == BackupMode::Backup && state.step == WizardStep::Done {
+        ui.add_space(6.0);
+        let allowed = can_reboot(state.mode, state.step, state.is_busy(), enabled);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(allowed, egui::Button::new("重启设备（退出 BOOTSEL）"))
+                .clicked()
+            {
+                match runner.reboot() {
+                    Ok(()) => {
+                        state.status = "已请求设备重启，等待 RPI-RP2 消失…".to_owned();
+                    }
+                    Err(error) => {
+                        state.status = format!("重启设备失败：{error}");
+                    }
                 }
-            });
+            }
+            if !enabled {
+                ui.label(egui::RichText::new("演示后端：重启按钮已禁用。").weak());
+            }
+        });
     }
 
     if !state.status.is_empty() {
@@ -506,5 +592,92 @@ pub fn ui(
         if let Err(error) = state.handle_confirmed(runner, confirmed) {
             state.status = error;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn step_states_follow_wizard_phase() {
+        use StepState::{Active, Done, Failed, Pending};
+        assert_eq!(step_states(WizardStep::Idle), [Pending; 4]);
+        assert_eq!(
+            step_states(WizardStep::Confirm),
+            [Active, Pending, Pending, Pending]
+        );
+        assert_eq!(
+            step_states(WizardStep::WaitingBootsel),
+            [Done, Active, Pending, Pending]
+        );
+        assert_eq!(
+            step_states(WizardStep::Running),
+            [Done, Done, Active, Pending]
+        );
+        assert_eq!(step_states(WizardStep::Done), [Done; 4]);
+        assert_eq!(step_states(WizardStep::Failed)[2], Failed);
+        // 任何阶段都不应同时出现两个当前步骤。
+        for step in [
+            WizardStep::Idle,
+            WizardStep::Confirm,
+            WizardStep::WaitingBootsel,
+            WizardStep::Running,
+            WizardStep::Done,
+            WizardStep::Failed,
+        ] {
+            assert!(step_states(step).iter().filter(|s| **s == Active).count() <= 1);
+        }
+    }
+
+    #[test]
+    fn reboot_is_only_offered_after_backup_on_real_backend() {
+        // 备份完成 + 真实后端 + 空闲：可用。
+        assert!(can_reboot(
+            BackupMode::Backup,
+            WizardStep::Done,
+            false,
+            true
+        ));
+        // 演示模式（real_backend=false）必须禁用。
+        assert!(!can_reboot(
+            BackupMode::Backup,
+            WizardStep::Done,
+            false,
+            false
+        ));
+        // 后台任务未结束（忙）时禁用。
+        assert!(!can_reboot(
+            BackupMode::Backup,
+            WizardStep::Done,
+            true,
+            true
+        ));
+        // 向导未完成时禁用。
+        assert!(!can_reboot(
+            BackupMode::Backup,
+            WizardStep::Running,
+            false,
+            true
+        ));
+        assert!(!can_reboot(
+            BackupMode::Backup,
+            WizardStep::Failed,
+            false,
+            true
+        ));
+        // 恢复/刷机由 picotool load -x 自动重启，不提供按钮。
+        assert!(!can_reboot(
+            BackupMode::Restore,
+            WizardStep::Done,
+            false,
+            true
+        ));
+        assert!(!can_reboot(
+            BackupMode::FlashFirmware,
+            WizardStep::Done,
+            false,
+            true
+        ));
     }
 }

@@ -1,4 +1,6 @@
-//! 帮助 / 关于工作区：快捷键、工作区说明与安全须知。
+//! 帮助 / 关于工作区：快捷键、工作区说明、版本与构建信息、安全须知。
+
+use crate::widgets;
 
 /// 一个帮助区块。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,7 +15,7 @@ pub fn sections() -> Vec<HelpSection> {
         HelpSection {
             title: "全局快捷键",
             items: vec![
-                ("r", "刷新仪表盘"),
+                ("r", "刷新当前页"),
                 ("t", "切换深浅主题"),
                 ("q", "退出（弹出确认）"),
                 ("侧栏", "点击切换工作区"),
@@ -22,8 +24,9 @@ pub fn sections() -> Vec<HelpSection> {
         HelpSection {
             title: "工作区",
             items: vec![
-                ("仪表盘", "设备/PCSC/工具/审计后端/OATH 摘要"),
-                ("PIN / 配置 / 重置", "设置或修改 PIN、配置策略、重置设备"),
+                ("仪表盘", "概览指标卡、后端状态与快捷入口"),
+                ("设备信息", "picokey info 全量字段、可折叠分组与复制"),
+                ("安全与配置", "PIN 管理、策略配置、危险操作三个页签"),
                 ("Passkey", "resident passkey 列表、搜索与删除"),
                 ("OATH / TOTP / HOTP", "账户增删改、验证码、access code"),
                 ("EF_PHY / LED", "读取/写入物理配置、预设、BOOTSEL"),
@@ -48,34 +51,59 @@ pub fn security_notes() -> Vec<&'static str> {
     ]
 }
 
+/// 版本与构建信息（纯数据，便于测试）。
+pub fn build_info() -> Vec<(&'static str, String)> {
+    vec![
+        ("版本", env!("CARGO_PKG_VERSION").to_owned()),
+        (
+            "构建",
+            if cfg!(debug_assertions) {
+                "调试（debug）".to_owned()
+            } else {
+                "发布（release）".to_owned()
+            },
+        ),
+        (
+            "平台",
+            format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH),
+        ),
+        ("界面", "egui + eframe（glow/OpenGL）".to_owned()),
+    ]
+}
+
 /// 渲染帮助页。
 pub fn ui(ui: &mut egui::Ui) {
-    ui.label(egui::RichText::new("PicoKey GUI").strong());
-    ui.label(format!("版本：{}", env!("CARGO_PKG_VERSION")));
-    ui.label(egui::RichText::new("原生 Rust 桌面管理工具（不依赖 Python 运行时）").weak());
-    ui.add_space(8.0);
+    widgets::card(ui, "help-about", "ℹ", "PicoKey GUI", |ui| {
+        let rows: Vec<(String, String)> = build_info()
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect();
+        widgets::kv_grid(ui, "help-build-info", &rows);
+        ui.label(egui::RichText::new("原生 Rust 桌面管理工具（不依赖 Python 运行时）").weak());
+    });
 
     for section in sections() {
-        ui.separator();
-        ui.label(egui::RichText::new(section.title).strong());
-        egui::Grid::new(format!("help-{}", section.title))
-            .num_columns(2)
-            .striped(true)
-            .show(ui, |ui| {
-                for (key, value) in &section.items {
-                    ui.label(egui::RichText::new(*key).strong());
-                    ui.label(*value);
-                    ui.end_row();
-                }
-            });
+        ui.add_space(8.0);
+        widgets::card(ui, section.title, "📘", section.title, |ui| {
+            egui::Grid::new(format!("help-{}", section.title))
+                .num_columns(2)
+                .striped(true)
+                .show(ui, |ui| {
+                    for (key, value) in &section.items {
+                        ui.label(egui::RichText::new(*key).strong());
+                        ui.label(*value);
+                        ui.end_row();
+                    }
+                });
+        });
     }
 
     ui.add_space(8.0);
-    ui.separator();
-    ui.label(egui::RichText::new("安全说明").strong());
-    for note in security_notes() {
-        ui.label(format!("• {note}"));
-    }
+    widgets::card(ui, "help-security", "🛡", "安全说明", |ui| {
+        for note in security_notes() {
+            ui.label(format!("• {note}"));
+        }
+    });
 }
 
 #[cfg(test)]
@@ -87,7 +115,9 @@ mod tests {
         let sections = sections();
         assert!(sections.len() >= 2);
         let workspaces = &sections[1].items;
-        assert_eq!(workspaces.len(), 9);
+        assert_eq!(workspaces.len(), 10);
+        assert!(workspaces.iter().any(|(name, _)| *name == "设备信息"));
+        assert!(workspaces.iter().any(|(name, _)| *name == "安全与配置"));
         assert!(workspaces
             .iter()
             .any(|(name, _)| *name == "离线工具 / 安全审计"));
@@ -103,6 +133,28 @@ mod tests {
         for note in notes {
             assert!(!note.contains("123456"));
             assert!(!note.to_ascii_lowercase().contains("hunter2"));
+        }
+    }
+
+    #[test]
+    fn build_info_reports_version_and_platform() {
+        let rows = build_info();
+        let get = |key: &str| {
+            rows.iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(get("版本"), Some(env!("CARGO_PKG_VERSION")));
+        let platform = get("平台").unwrap();
+        assert!(platform.contains(std::env::consts::OS));
+        assert!(platform.contains(std::env::consts::ARCH));
+        let build = get("构建").unwrap();
+        assert_eq!(build.contains("调试"), cfg!(debug_assertions));
+        assert_eq!(build.contains("发布"), !cfg!(debug_assertions));
+        assert!(get("界面").unwrap().contains("egui"));
+        // 帮助页不展示任何 secret。
+        for (_, value) in &rows {
+            assert!(!value.to_ascii_lowercase().contains("pin"));
         }
     }
 }
