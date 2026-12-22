@@ -15,7 +15,9 @@ use zeroize::Zeroizing;
 
 use crate::icons::IconKind;
 use crate::state::{Clock, ConfirmGate, ConfirmKind, Confirmed, SecretInput};
-use crate::theme::SPACING_SM;
+use crate::theme::{
+    FONT_BODY, FONT_CAPTION, FONT_LABEL, FONT_MONO_LG, SPACING_MD, SPACING_SM, SPACING_XS,
+};
 use crate::widgets;
 
 /// 最近生成的验证码（仅内存；`Debug` 隐藏验证码）。
@@ -515,103 +517,67 @@ pub fn ui<C: CcidCard>(
     ui: &mut egui::Ui,
 ) {
     state.tick(card, clock);
+    let t = widgets::current_tokens(ui);
 
+    // 摘要卡：版本 / 设备名 / 读卡器 / access code / 算法 / 账户数。
     widgets::card_icon(ui, "oath-summary", IconKind::Oath, "OATH 摘要", |ui| {
         widgets::kv_grid(ui, "oath-summary-grid", &state.summary_rows(card));
     });
     ui.add_space(SPACING_SM);
 
+    // 连接行。
     ui.horizontal(|ui| {
-        if ui.button("连接 / 刷新").clicked() {
+        if widgets::button_primary(ui, "连接 / 刷新").clicked() {
             if let Err(error) = state.connect(card) {
                 state.status = error;
             }
         }
-        ui.label(egui::RichText::new("access code 只存在于内存，不写入日志。").weak());
-    });
-
-    ui.horizontal(|ui| {
-        ui.label("access code");
-        let visible = state.access_code.visible();
-        ui.add(
-            egui::TextEdit::singleline(state.access_code.as_mut_string())
-                .hint_text("设备启用时必填")
-                .password(!visible),
+        caption(
+            ui,
+            "连接后读取账户列表；access code 只存在于内存，不写入日志。",
         );
-        if ui.small_button("验证").clicked() {
+    });
+    ui.add_space(SPACING_SM);
+
+    // access code 行：secret 输入 + 眼睛按钮 + 验证。
+    ui.horizontal(|ui| {
+        secret_row(ui, "access code", &mut state.access_code, "设备启用时必填");
+        if widgets::button_secondary(ui, "验证").clicked() {
             if let Err(error) = state.unlock(card) {
                 state.status = error;
             }
         }
     });
 
-    ui.add_space(6.0);
+    ui.add_space(SPACING_MD);
     ui.separator();
+
+    // 账户列表：批量生成只覆盖 TOTP。
     widgets::section_header_icon(ui, IconKind::Oath, "账户列表", "");
+    ui.add_space(SPACING_SM);
     ui.horizontal(|ui| {
-        if ui.button("生成全部").clicked() {
+        if widgets::button_secondary(ui, "生成全部").clicked() {
             let now = clock.unix_now();
             if let Err(error) = state.generate_all(card, now) {
                 state.status = format!("{}（{error}）", state.status);
             }
         }
-        ui.label(
-            egui::RichText::new("批量只生成 TOTP；HOTP 不会自动推进，需选中后手动生成。").weak(),
-        );
+        caption(ui, "批量只生成 TOTP；HOTP 不会自动推进，需选中后手动生成。");
     });
-    if state.credentials.is_empty() {
-        ui.label(egui::RichText::new("暂无账户（连接后加载）").weak());
-    } else {
-        let mut select = None;
-        let mut delete = None;
-        egui::Grid::new("oath-table")
-            .num_columns(5)
-            .striped(true)
-            .show(ui, |ui| {
-                for header in ["账户", "类型", "算法", "验证码", "操作"] {
-                    ui.label(egui::RichText::new(header).strong());
-                }
-                ui.end_row();
-                for credential in &state.credentials {
-                    let selected = state.selected.as_deref() == Some(credential.name.as_str());
-                    if ui.selectable_label(selected, &credential.name).clicked() {
-                        select = Some(credential.name.clone());
-                    }
-                    ui.label(credential.kind.name());
-                    ui.label(credential.algorithm.map(|a| a.name()).unwrap_or("未知"));
-                    // 验证码只显示在屏幕上，不写 status / 日志。
-                    match state.all_codes.get(&credential.name) {
-                        Some(view) => {
-                            ui.label(
-                                egui::RichText::new(view.display_code())
-                                    .monospace()
-                                    .strong(),
-                            );
-                        }
-                        None if credential.kind == OathKind::Hotp => {
-                            ui.label(egui::RichText::new("需手动生成").weak());
-                        }
-                        None => {
-                            ui.label(egui::RichText::new("—").weak());
-                        }
-                    }
-                    if ui.small_button("删除…").clicked() {
-                        delete = Some(credential.name.clone());
-                    }
-                    ui.end_row();
-                }
-            });
-        if let Some(name) = select {
-            state.selected = Some(name);
-            state.last_step = None;
-            state.code = None;
-            state.rename_from = state.selected.clone().unwrap_or_default();
-        }
-        if let Some(name) = delete {
-            state.request_delete(name);
-        }
+    ui.add_space(SPACING_SM);
+    // 账户表格：整行选中；删除走选中后的操作行 + 强确认。
+    account_table(state, ui);
+    if let Some(selected) = state.selected.clone() {
+        ui.add_space(SPACING_XS);
+        ui.horizontal(|ui| {
+            field_label(ui, &format!("已选：{selected}"));
+            if widgets::button_danger_soft(ui, "删除选中账户…").clicked() {
+                state.request_delete(selected);
+            }
+        });
     }
 
+    // 当前验证码卡：验证码只在屏幕显示，不进入 status / 日志。
     let code_snapshot = state.code.as_ref().map(|code| {
         (
             code.name.clone(),
@@ -622,47 +588,67 @@ pub fn ui<C: CcidCard>(
         )
     });
     if let Some((name, kind, display, remaining, counter)) = code_snapshot {
-        ui.add_space(8.0);
+        ui.add_space(SPACING_SM);
         let title = format!("{}（{}）", name, kind.name());
         widgets::card_icon(ui, "oath-current-code", IconKind::Oath, &title, |ui| {
-            ui.label(
-                egui::RichText::new(display.as_str())
-                    .monospace()
-                    .size(30.0)
-                    .strong(),
-            );
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    egui::RichText::new(display.as_str())
+                        .monospace()
+                        .size(FONT_MONO_LG)
+                        .strong()
+                        .color(t.text_primary),
+                );
+            });
+            ui.add_space(SPACING_XS);
             match kind {
                 OathKind::Totp => {
-                    ui.add(
-                        egui::ProgressBar::new(remaining as f32 / state.period.max(1) as f32)
-                            .text(format!("{remaining}s 后刷新（自动）")),
+                    // 进度条高 6：剩余秒数 / 周期；每秒重绘一次驱动倒计时。
+                    let fraction = remaining as f32 / state.period.max(1) as f32;
+                    widgets::progress_bar(
+                        ui,
+                        &widgets::ProgressState::determinate(
+                            format!("{remaining}s 后刷新"),
+                            fraction,
+                        ),
                     );
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_secs(1));
                 }
                 OathKind::Hotp => {
-                    ui.label(format!(
-                        "计数器：{}（仅手动推进）",
-                        counter.map(|c| c.to_string()).unwrap_or("未知".into())
-                    ));
-                    if ui.button("推进 HOTP 计数器").clicked() {
-                        let now = clock.unix_now();
-                        if let Err(error) = state.advance_hotp(card, now) {
-                            state.status = error;
+                    ui.horizontal(|ui| {
+                        field_label(ui, "计数器");
+                        ui.label(
+                            egui::RichText::new(
+                                counter
+                                    .map(|value| value.to_string())
+                                    .unwrap_or_else(|| "未知".to_owned()),
+                            )
+                            .monospace()
+                            .color(t.text_primary),
+                        );
+                        if widgets::button_secondary(ui, "推进 HOTP 计数器").clicked() {
+                            let now = clock.unix_now();
+                            if let Err(error) = state.advance_hotp(card, now) {
+                                state.status = error;
+                            }
                         }
-                    }
+                    });
                 }
             }
         });
     }
 
+    // 生成行：单个账户（HOTP 在此手动推进）。
+    ui.add_space(SPACING_SM);
     ui.horizontal(|ui| {
-        if ui.button("生成验证码").clicked() {
+        if widgets::button_primary(ui, "生成验证码").clicked() {
             let now = clock.unix_now();
             if let Err(error) = state.generate_selected(card, now) {
                 state.status = error;
             }
         }
-        ui.label(egui::RichText::new(PERIOD_HINT).weak());
-        ui.label("周期");
+        field_label(ui, "周期");
         if ui
             .add(egui::DragValue::new(&mut state.period).range(1..=3600))
             .changed()
@@ -670,145 +656,225 @@ pub fn ui<C: CcidCard>(
             // 周期变了，批量验证码需按新窗口重算。
             state.all_codes_window = None;
         }
+        caption(ui, PERIOD_HINT);
     });
 
-    ui.add_space(8.0);
+    ui.add_space(SPACING_MD);
     ui.separator();
     widgets::section_header_icon(ui, IconKind::Plus, "新增账户", "");
+    ui.add_space(SPACING_SM);
     ui.horizontal(|ui| {
-        ui.label("名称");
-        ui.add(egui::TextEdit::singleline(&mut state.name).hint_text("issuer:account"));
-        ui.checkbox(&mut state.secret_is_hex, "secret 为十六进制");
+        field_label(ui, "名称");
+        widgets::text_input(ui, &mut state.name, "issuer:account");
+        widgets::checkbox(ui, "secret 为十六进制", &mut state.secret_is_hex);
     });
     ui.horizontal(|ui| {
-        ui.label("secret");
-        let visible = state.secret.visible();
-        ui.add(
-            egui::TextEdit::singleline(state.secret.as_mut_string())
-                .hint_text("Base32 / hex")
-                .password(!visible),
-        );
-        if ui
-            .small_button(if visible { "隐藏" } else { "显示" })
-            .clicked()
-        {
-            state.secret.toggle_visible();
-        }
+        field_label(ui, "secret");
+        secret_row(ui, "", &mut state.secret, "Base32 / hex");
     });
     ui.horizontal(|ui| {
-        ui.label("类型");
-        egui::ComboBox::from_id_salt("oath-kind")
-            .selected_text(state.kind.name())
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut state.kind, OathKind::Totp, "TOTP");
-                ui.selectable_value(&mut state.kind, OathKind::Hotp, "HOTP");
-            });
-        ui.label("算法");
-        egui::ComboBox::from_id_salt("oath-alg")
-            .selected_text(state.algorithm.name())
-            .show_ui(ui, |ui| {
-                for alg in [
-                    OathAlgorithm::Sha1,
-                    OathAlgorithm::Sha256,
-                    OathAlgorithm::Sha512,
-                ] {
-                    ui.selectable_value(&mut state.algorithm, alg, alg.name());
-                }
-            });
-        ui.label("位数");
-        egui::ComboBox::from_id_salt("oath-digits")
-            .selected_text(state.digits.to_string())
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut state.digits, 6, "6");
-                ui.selectable_value(&mut state.digits, 8, "8");
-            });
-        ui.checkbox(&mut state.touch, "需要触摸（touch）");
+        widgets::combo(ui, "oath-kind", state.kind.name(), 96.0, |ui| {
+            ui.selectable_value(&mut state.kind, OathKind::Totp, "TOTP");
+            ui.selectable_value(&mut state.kind, OathKind::Hotp, "HOTP");
+        });
+        widgets::combo(ui, "oath-algorithm", state.algorithm.name(), 96.0, |ui| {
+            for algorithm in [
+                OathAlgorithm::Sha1,
+                OathAlgorithm::Sha256,
+                OathAlgorithm::Sha512,
+            ] {
+                ui.selectable_value(&mut state.algorithm, algorithm, algorithm.name());
+            }
+        });
+        let digits = state.digits.to_string();
+        widgets::combo(ui, "oath-digits", &digits, 64.0, |ui| {
+            ui.selectable_value(&mut state.digits, 6, "6");
+            ui.selectable_value(&mut state.digits, 8, "8");
+        });
         if state.kind == OathKind::Hotp {
-            ui.label("计数器");
+            field_label(ui, "计数器");
             ui.add(egui::DragValue::new(&mut state.counter));
         }
+        // 复选框放行尾：v2 复选框整行可点，放中间会挤掉后续控件。
+        widgets::checkbox(ui, "需要触摸（touch）", &mut state.touch);
     });
+    if state.touch {
+        caption(ui, "已启用 touch：写入和使用该账户时需在设备上触摸确认。");
+    }
     ui.horizontal(|ui| {
-        ui.label("或 otpauth URI");
-        ui.add(
-            egui::TextEdit::singleline(&mut state.uri)
-                .hint_text("otpauth://totp/...")
-                .desired_width(360.0),
-        );
-        if ui.button("添加").clicked() {
+        field_label(ui, "或 otpauth URI");
+        widgets::text_input_sized(ui, &mut state.uri, "otpauth://totp/...", 360.0);
+        if widgets::button_primary(ui, "添加").clicked() {
             if let Err(error) = state.add(card) {
                 state.status = error;
             }
         }
     });
 
-    ui.add_space(8.0);
+    ui.add_space(SPACING_MD);
     ui.separator();
     widgets::section_header_icon(ui, IconKind::Passkey, "重命名", "");
+    ui.add_space(SPACING_SM);
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut state.rename_from).hint_text("旧名"));
-        ui.add(egui::TextEdit::singleline(&mut state.rename_to).hint_text("新名"));
-        if ui.button("重命名").clicked() {
+        widgets::text_input(ui, &mut state.rename_from, "旧名");
+        widgets::text_input(ui, &mut state.rename_to, "新名");
+        if widgets::button_secondary(ui, "重命名").clicked() {
             if let Err(error) = state.rename(card) {
                 state.status = error;
             }
         }
     });
 
-    ui.add_space(8.0);
+    ui.add_space(SPACING_MD);
     ui.separator();
     widgets::section_header_icon(ui, IconKind::Lock, "access code 管理", "");
+    ui.add_space(SPACING_SM);
     ui.horizontal(|ui| {
-        let visible = state.new_access_code.visible();
-        ui.add(
-            egui::TextEdit::singleline(state.new_access_code.as_mut_string())
-                .hint_text("新 access code")
-                .password(!visible),
-        );
-        if ui
-            .small_button(if visible { "隐藏" } else { "显示" })
-            .clicked()
-        {
-            state.new_access_code.toggle_visible();
-        }
-        egui::ComboBox::from_id_salt("oath-access-alg")
-            .selected_text(state.new_access_algorithm.name())
-            .show_ui(ui, |ui| {
-                for alg in [
+        secret_row(ui, "", &mut state.new_access_code, "新 access code");
+        widgets::combo(
+            ui,
+            "oath-access-algorithm",
+            state.new_access_algorithm.name(),
+            96.0,
+            |ui| {
+                for algorithm in [
                     OathAlgorithm::Sha1,
                     OathAlgorithm::Sha256,
                     OathAlgorithm::Sha512,
                 ] {
-                    ui.selectable_value(&mut state.new_access_algorithm, alg, alg.name());
+                    ui.selectable_value(
+                        &mut state.new_access_algorithm,
+                        algorithm,
+                        algorithm.name(),
+                    );
                 }
-            });
-        if ui.button("设置").clicked() {
+            },
+        );
+        if widgets::button_primary(ui, "设置").clicked() {
             if let Err(error) = state.set_access_code(card) {
                 state.status = error;
             }
         }
-        if ui.button("清除").clicked() {
+        if widgets::button_secondary(ui, "清除").clicked() {
             if let Err(error) = state.clear_access_code(card) {
                 state.status = error;
             }
         }
     });
 
-    ui.add_space(8.0);
+    ui.add_space(SPACING_MD);
     widgets::danger_card(ui, "oath-danger", "危险操作", |ui| {
-        if ui.button("清空 OATH 数据…").clicked() {
+        ui.label("清空会删除设备上的全部 OATH 账户，且不可撤销。");
+        caption(ui, "操作需要输入 RESET 强确认。");
+        ui.add_space(SPACING_XS);
+        if widgets::button_danger_soft(ui, "清空 OATH 数据…").clicked() {
             state.request_reset();
         }
     });
 
     if !state.status.is_empty() {
-        ui.add_space(6.0);
-        ui.label(&state.status);
+        ui.add_space(SPACING_SM);
+        ui.label(
+            egui::RichText::new(&state.status)
+                .size(FONT_BODY)
+                .color(t.text_secondary),
+        );
     }
 
     if let Some(confirmed) = super::confirm_modal(ui.ctx(), &mut state.confirm) {
         state.handle_confirmed(card, confirmed);
     }
+}
+
+/// 账户表格（规格 9.5）：5 列，整行选中，验证码只显示在屏幕上。
+fn account_table(state: &mut OathWorkspace, ui: &mut egui::Ui) {
+    if state.credentials.is_empty() {
+        widgets::empty_state_icon(ui, IconKind::Oath, "暂无账户", "连接设备后加载账户列表");
+        return;
+    }
+    let columns = [
+        widgets::TableColumn::new("账户"),
+        widgets::TableColumn::fixed("类型", 64.0),
+        widgets::TableColumn::fixed("算法", 72.0),
+        widgets::TableColumn::fixed("验证码", 120.0),
+        widgets::TableColumn::fixed("操作", 96.0),
+    ];
+    let mut selected_row = state
+        .credentials
+        .iter()
+        .position(|credential| state.selected.as_deref() == Some(credential.name.as_str()));
+    let rows: Vec<[&str; 5]> = state
+        .credentials
+        .iter()
+        .enumerate()
+        .map(|(index, credential)| {
+            [
+                credential.name.as_str(),
+                credential.kind.name(),
+                credential
+                    .algorithm
+                    .map(|algorithm| algorithm.name())
+                    .unwrap_or("未知"),
+                match state.all_codes.get(&credential.name) {
+                    Some(view) => view.display_code(),
+                    None if credential.kind == OathKind::Hotp => "需手动生成",
+                    None => "—",
+                },
+                if selected_row == Some(index) {
+                    "已选中"
+                } else {
+                    "选中"
+                },
+            ]
+        })
+        .collect();
+    let rows: Vec<&[&str]> = rows.iter().map(|row| row.as_slice()).collect();
+    if let Some(index) =
+        widgets::data_table(ui, "oath-account-table", &columns, &rows, &mut selected_row)
+    {
+        if let Some(credential) = state.credentials.get(index) {
+            let name = credential.name.clone();
+            state.selected = Some(name.clone());
+            state.last_step = None;
+            state.code = None;
+            state.rename_from = name;
+        }
+    }
+}
+
+/// 次要说明文字（11.5，text-tertiary）。
+fn caption(ui: &mut egui::Ui, text: &str) {
+    let t = widgets::current_tokens(ui);
+    ui.label(
+        egui::RichText::new(text)
+            .size(FONT_CAPTION)
+            .color(t.text_tertiary),
+    );
+}
+
+/// 表单字段标签（12.5，text-secondary）。
+fn field_label(ui: &mut egui::Ui, text: &str) {
+    let t = widgets::current_tokens(ui);
+    ui.label(
+        egui::RichText::new(text)
+            .size(FONT_LABEL)
+            .color(t.text_secondary),
+    );
+}
+
+/// 把 [`SecretInput`] 适配到 v2 secret 输入框（掩码 + 眼睛按钮）。
+fn secret_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    secret: &mut SecretInput,
+    hint: &str,
+) -> egui::Response {
+    let mut visible = secret.visible();
+    let response = widgets::secret_input(ui, label, secret.as_mut_string(), &mut visible, hint);
+    if visible != secret.visible() {
+        secret.toggle_visible();
+    }
+    response
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@
 
 - **`picokey`**：基于最新 `python-fido2 2.3.0` 的 passkey/CTAP2.3 命令行管理工具（PIN、resident passkey、Authenticator Config 等）
 - **`picokey-tui`**：中文终端 `curses` 全功能管理界面，覆盖设备概览、PIN/配置/重置、Passkey、OATH/TOTP/HOTP、EF_PHY/LED、备份/恢复/刷固件与离线工具/安全审计（仅当前 Linux 桌面终端；详见 [docs/TUI.md](docs/TUI.md)）
-- **`picokey-gui`**：原生 Rust 桌面 GUI（eframe/egui，单二进制，目标机不依赖 Python/uv 运行时），提供仪表盘、PIN/配置/重置、Passkey、OATH/TOTP/HOTP、EF_PHY/LED、备份/恢复/刷固件与离线工具/安全审计等九个工作区；默认构建（`hardware`）接线真实 FIDO HID / PC/SC 后端，详见 [docs/GUI.md](docs/GUI.md) 与 [docs/BUILD-NATIVE.md](docs/BUILD-NATIVE.md)
+- **`picokey-gui`**：原生 Rust 桌面 GUI（eframe/egui，单二进制，目标机不依赖 Python/uv 运行时），提供仪表盘、设备信息、安全与配置、Passkey、OATH/TOTP/HOTP、EF_PHY/LED、备份/恢复/刷固件与离线工具/安全审计、操作日志、帮助等十个页面；默认构建（`hardware`）接线真实 FIDO HID / PC/SC 后端，详见 [docs/GUI.md](docs/GUI.md) 与 [docs/BUILD-NATIVE.md](docs/BUILD-NATIVE.md)
 - **`picokey-phy`**：通过 CCID rescue applet 读写设备 `EF_PHY`，配置 LED 引脚/驱动、WS2812、按键确认超时
 - **`picokey-oath`**：YKOATH / TOTP / HOTP 管理工具（添加、列出、生成验证码、删除、重命名、重置、access code）
 - **`picokey-flash-extract`**：离线只读解析 RP2040 整片 Flash 备份 `.bin`，验证 PIN 后导出 Pico FIDO 8.2 的 resident passkey 与 OATH/TOTP/HOTP（支持 `--json`、`--output`、`--structure-only`）
@@ -152,7 +152,7 @@ picokey-gui --demo   # 强制演示模式（只用内存 fake）
 picokey-gui --help   # 查看帮助（无桌面环境也可用）
 ```
 
-- 九个工作区：仪表盘、PIN / 配置 / 重置、Passkey、OATH / TOTP / HOTP、EF_PHY / LED、备份 / 恢复 / 刷固件、离线工具 / 安全审计、操作日志、帮助 / 关于。
+- 六个导航分组、十个页面：仪表盘、设备信息、安全与配置、Passkey、OATH / TOTP / HOTP、EF_PHY / LED、备份 / 恢复 / 刷固件、离线工具 / 安全审计、操作日志、帮助 / 关于。
 - PIN / secret / access code 只存在于内存中的隐藏输入；操作日志仅保存在内存环形缓存，写入前脱敏，不落盘。
 - 默认构建启用 `hardware`：启动时接线真实 FIDO HID / PC/SC 后端，某项不可用时逐项回退并在仪表盘显示中文原因；`--no-default-features` 构建纯软件版，`--demo` 强制演示模式。
 - 使用手册见 [docs/GUI.md](docs/GUI.md)，构建/镜像/离线 vendoring/常见错误见 [docs/BUILD-NATIVE.md](docs/BUILD-NATIVE.md)。

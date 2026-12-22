@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 
 use crate::icons::IconKind;
 use crate::state::{ConfirmGate, ConfirmKind, Confirmed, SecretInput};
-use crate::widgets::BadgeTone;
+use crate::theme::{FONT_CAPTION, SPACING_MD, SPACING_SM, SPACING_XS};
+use crate::widgets::{BadgeTone, TabSpec};
 
 /// resident passkey 的一行（不含私钥/密钥材料）。
 ///
@@ -350,26 +351,97 @@ pub fn config_rows(info: &AuthenticatorInfo) -> Vec<(String, String)> {
     rows
 }
 
+/// PIN 的三态：尚未读取设备信息时是 [`PinState::Unknown`]，绝不能当成“未设置”。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PinState {
+    /// 尚未读取设备信息（`info` 为 `None`）。
+    Unknown,
+    /// 设备已设置 PIN（`clientPin` 选项为真）。
+    Set,
+    /// 设备未设置 PIN。
+    NotSet,
+}
+
+impl PinState {
+    /// 由设备信息判定三态；`None` 表示尚未读取。
+    pub fn from_info(info: Option<&AuthenticatorInfo>) -> Self {
+        match info {
+            None => Self::Unknown,
+            Some(info) if info.pin_set() => Self::Set,
+            Some(_) => Self::NotSet,
+        }
+    }
+
+    /// 徽章文案。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unknown => "未知",
+            Self::Set => "已设置",
+            Self::NotSet => "未设置",
+        }
+    }
+
+    /// 徽章色调：未知=中性、已设置=成功、未设置=警告。
+    pub fn tone(self) -> BadgeTone {
+        match self {
+            Self::Unknown => BadgeTone::Neutral,
+            Self::Set => BadgeTone::Success,
+            Self::NotSet => BadgeTone::Warning,
+        }
+    }
+
+    /// 状态卡中的完整文案（未知时说明原因）。
+    pub fn status_label(self) -> &'static str {
+        match self {
+            Self::Unknown => "未知（尚未读取设备信息）",
+            Self::Set => "已设置",
+            Self::NotSet => "未设置",
+        }
+    }
+
+    /// PIN 表单标题；`None` 表示尚未加载，不显示表单。
+    pub fn form_title(self) -> Option<&'static str> {
+        match self {
+            Self::Unknown => None,
+            Self::Set => Some("修改 PIN"),
+            Self::NotSet => Some("设置 PIN"),
+        }
+    }
+}
+
+/// 选项的三态展示：启用 / 禁用 / 未提供（不把缺失当成禁用）。
+fn option_label(info: &AuthenticatorInfo, key: &str) -> String {
+    match info.options.get(key) {
+        Some(true) => "启用".to_owned(),
+        Some(false) => "禁用".to_owned(),
+        None => "未提供".to_owned(),
+    }
+}
+
+/// 可选布尔值的展示：缺失时统一为“未提供”。
+fn optional_bool_label(value: Option<bool>, yes: &str, no: &str) -> String {
+    match value {
+        Some(true) => yes.to_owned(),
+        Some(false) => no.to_owned(),
+        None => "未提供".to_owned(),
+    }
+}
+
 /// PIN 管理页的状态行（不含任何 PIN 值）。
 pub fn pin_status_rows(
     info: Option<&AuthenticatorInfo>,
     retries: Option<PinRetries>,
 ) -> Vec<(String, String)> {
-    let mut rows = Vec::with_capacity(6);
-    rows.push((
-        "PIN 状态".to_owned(),
-        match info {
-            Some(info) if info.pin_set() => "已设置".to_owned(),
-            Some(_) => "未设置".to_owned(),
-            None => "未知（尚未读取设备信息）".to_owned(),
-        },
-    ));
-    rows.push((
-        "剩余重试次数".to_owned(),
-        retries
-            .map(|retries| format!("{} 次", retries.retries))
-            .unwrap_or_else(|| "未知".to_owned()),
-    ));
+    let pin_state = PinState::from_info(info);
+    let mut rows = vec![
+        ("PIN 状态".to_owned(), pin_state.status_label().to_owned()),
+        (
+            "剩余重试次数".to_owned(),
+            retries
+                .map(|retries| format!("{} 次", retries.retries))
+                .unwrap_or_else(|| "未知".to_owned()),
+        ),
+    ];
     if let Some(power_cycle) = retries.and_then(|retries| retries.power_cycle_state) {
         rows.push((
             "电源周期锁定".to_owned(),
@@ -384,11 +456,23 @@ pub fn pin_status_rows(
         rows.push(("强制修改 PIN".to_owned(), yes_no(info.force_pin_change)));
         rows.push((
             "PIN 复杂度策略".to_owned(),
-            match info.pin_complexity_policy {
-                Some(true) => "已启用".to_owned(),
-                Some(false) => "未启用".to_owned(),
-                None => "未提供".to_owned(),
-            },
+            optional_bool_label(info.pin_complexity_policy, "已启用", "未启用"),
+        ));
+        for key in [
+            "alwaysUv",
+            "clientPin",
+            "pinUvAuthToken",
+            "authnrCfg",
+            "setMinPINLength",
+            "credMgmt",
+        ] {
+            rows.push((key.to_owned(), option_label(info, key)));
+        }
+        rows.push((
+            "剩余 resident 槽位".to_owned(),
+            info.remaining_discoverable_credentials
+                .map(|count| count.to_string())
+                .unwrap_or_else(|| "未提供".to_owned()),
         ));
     }
     rows
@@ -517,6 +601,9 @@ pub struct CtapWorkspace {
     pub rp_filter: String,
     pub info: Option<AuthenticatorInfo>,
     pub retries: Option<PinRetries>,
+    /// “安全与配置”页是否已尝试自动读取设备信息：无论成功或失败都只尝试一次，
+    /// 防止每帧重复访问设备；用户仍可手动“刷新设备信息”。
+    pub auto_load_attempted: bool,
     pub resident: Vec<ResidentRow>,
     /// resident 凭据库存（`credentialMetadata`）；读取失败时为 `None`（不阻断枚举）。
     pub metadata: Option<CredentialMetadata>,
@@ -555,6 +642,7 @@ impl Default for CtapWorkspace {
             rp_filter: String::new(),
             info: None,
             retries: None,
+            auto_load_attempted: false,
             resident: Vec::new(),
             metadata: None,
             rp_errors: BTreeMap::new(),
@@ -600,6 +688,19 @@ impl CtapWorkspace {
         Ok(())
     }
 
+    /// 进入“安全与配置”页时自动读取一次设备信息。
+    ///
+    /// 只在 `info` 为空且尚未尝试过时调用 [`Self::reload_info`]；失败只写中文原因，
+    /// 不 panic、不循环重试。三个子页签（PIN/策略/危险）共用这份状态。
+    pub fn ensure_info_loaded(&mut self, device: &mut dyn Device) {
+        if self.info.is_none() && !self.auto_load_attempted {
+            self.auto_load_attempted = true;
+            if let Err(error) = self.reload_info(device) {
+                self.status = format!("读取设备信息失败：{error}");
+            }
+        }
+    }
+
     /// 动作成功后的收尾：刷新信息，但保留成功反馈（刷新失败也不掩盖成功）。
     fn finish_action(&mut self, device: &mut dyn Device, success: &str) {
         match self.reload_info(device) {
@@ -608,8 +709,9 @@ impl CtapWorkspace {
         }
     }
 
-    pub fn pin_set(&self) -> bool {
-        self.info.as_ref().map(|i| i.pin_set()).unwrap_or(false)
+    /// PIN 三态；尚未读取设备信息时为 [`PinState::Unknown`]（不是“未设置”）。
+    pub fn pin_state(&self) -> PinState {
+        PinState::from_info(self.info.as_ref())
     }
 
     /// 首次设置 PIN（两次输入必须一致）。
@@ -1013,18 +1115,24 @@ fn yes_no(value: bool) -> String {
 /// 入口签名保持不变（`app.rs` 的路由不需要改）；状态与确认框在入口统一处理，
 /// 子页只负责自己的表单。
 pub fn ui_pin_config(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut egui::Ui) {
-    crate::widgets::toolbar(ui, |ui| {
-        if ui.button("刷新设备信息").clicked() {
-            if let Err(error) = state.refresh(device) {
-                state.status = error;
-            }
-        }
-        ui.label(egui::RichText::new("PIN 只存在于内存，不会写入日志或配置。").weak());
-    });
+    // 首次进入本页自动读取设备信息：三个子页签（PIN/策略/危险）共用同一份状态。
+    state.ensure_info_loaded(device);
 
-    ui.add_space(6.0);
+    crate::widgets::toolbar_with_hint(
+        ui,
+        "PIN 只存在于内存，不会写入日志或配置。",
+        |ui| {
+            if crate::widgets::button_secondary(ui, "刷新设备信息").clicked() {
+                if let Err(error) = state.refresh(device) {
+                    state.status = error;
+                }
+            }
+        },
+    );
+
+    ui.add_space(SPACING_SM);
     security_tab_bar(state, ui);
-    ui.add_space(6.0);
+    ui.add_space(SPACING_MD);
 
     match state.tab {
         SecurityTab::Pin => ui_pin_tab(state, device, ui),
@@ -1033,8 +1141,8 @@ pub fn ui_pin_config(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mu
     }
 
     if !state.status.is_empty() {
-        ui.add_space(6.0);
-        ui.label(&state.status);
+        ui.add_space(SPACING_MD);
+        crate::widgets::badge_dot(ui, &state.status, status_tone(&state.status));
     }
 
     if let Some(confirmed) = super::confirm_modal(ui.ctx(), &mut state.confirm) {
@@ -1042,20 +1150,31 @@ pub fn ui_pin_config(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mu
     }
 }
 
-/// 页签栏：三个子页，图标 + 标题，当前页高亮。
+/// 状态行色调：失败/校验类消息用警告色，其余成功与提示用成功色。
+fn status_tone(status: &str) -> BadgeTone {
+    if ["失败", "错误", "不一致", "拒绝", "不属于", "请输入"]
+        .iter()
+        .any(|needle| status.contains(needle))
+    {
+        BadgeTone::Warning
+    } else {
+        BadgeTone::Success
+    }
+}
+
+/// 页签栏（规格 9.3）：下划线页签，图标 + 标题，当前页高亮。
 fn security_tab_bar(state: &mut CtapWorkspace, ui: &mut egui::Ui) {
-    let t = crate::widgets::current_tokens(ui);
-    ui.horizontal(|ui| {
-        for tab in SecurityTab::ALL {
-            let selected = state.tab == tab;
-            let color = if selected { t.accent } else { t.text_secondary };
-            crate::icons::icon(ui, tab.icon(), 16.0, color);
-            if ui.selectable_label(selected, tab.label()).clicked() {
-                state.tab = tab;
-            }
-        }
-    });
-    ui.separator();
+    let tabs: Vec<TabSpec<'_>> = SecurityTab::ALL
+        .iter()
+        .map(|tab| TabSpec::new(tab.label()).with_icon(tab.icon()))
+        .collect();
+    let mut selected = SecurityTab::ALL
+        .iter()
+        .position(|tab| *tab == state.tab)
+        .unwrap_or(0);
+    if crate::widgets::tab_bar(ui, "ctap-security-tabs", &tabs, &mut selected) {
+        state.tab = SecurityTab::ALL[selected];
+    }
 }
 
 /// 剩余重试次数的语义色调：0 次=危险，≤3 次=警告，其余=正常。
@@ -1069,15 +1188,45 @@ fn retries_tone(retries: u8) -> BadgeTone {
     }
 }
 
-/// PIN 管理页：状态卡（已设置/重试/锁定/长度/策略）+ 设置或修改 PIN 表单。
+/// PIN 管理页：两栏（左状态卡 + 表单，右策略摘要/提示）；窄窗口退回单栏。
 fn ui_pin_tab(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut egui::Ui) {
+    let total = ui.available_width();
+    // 960x640 最小窗口下内容区约 750px：左栏放宽给状态表，右栏只放摘要/提示。
+    if total >= 640.0 {
+        let gap = SPACING_MD;
+        let left_width = (total * 0.62).clamp(360.0, 560.0);
+        let right_width = (total - left_width - gap).max(200.0);
+        ui.horizontal_top(|ui| {
+            // 两栏宽度已精确计算，列间距由 add_space(gap) 提供。
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.vertical(|ui| {
+                ui.set_width(left_width);
+                pin_status_card(state, ui);
+                ui.add_space(SPACING_MD);
+                pin_form_card(state, device, ui);
+            });
+            ui.add_space(gap);
+            ui.vertical(|ui| {
+                ui.set_width(right_width);
+                pin_side_panel(state, ui);
+            });
+        });
+    } else {
+        pin_status_card(state, ui);
+        ui.add_space(SPACING_MD);
+        pin_form_card(state, device, ui);
+        ui.add_space(SPACING_MD);
+        pin_side_panel(state, ui);
+    }
+}
+
+/// PIN 状态卡：三态徽章 + 重试/锁定 + 完整键值表。
+fn pin_status_card(state: &CtapWorkspace, ui: &mut egui::Ui) {
     crate::widgets::card_icon(ui, "ctap-pin-status", IconKind::Lock, "PIN 状态", |ui| {
+        let pin_state = state.pin_state();
         ui.horizontal_wrapped(|ui| {
-            if state.pin_set() {
-                crate::widgets::badge_dot(ui, "已设置", BadgeTone::Success);
-            } else {
-                crate::widgets::badge_dot(ui, "未设置", BadgeTone::Neutral);
-            }
+            ui.spacing_mut().item_spacing.x = SPACING_SM;
+            crate::widgets::badge_dot(ui, pin_state.label(), pin_state.tone());
             if let Some(retries) = state.retries {
                 crate::widgets::badge_dot(
                     ui,
@@ -1088,41 +1237,171 @@ fn ui_pin_tab(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut egui:
                     crate::widgets::badge_dot(ui, "已锁定：需断电重启", BadgeTone::Danger);
                 }
             }
+            if pin_state == PinState::Unknown {
+                crate::widgets::badge_dot(ui, "请先刷新设备信息", BadgeTone::Info);
+            }
         });
         ui.add_space(6.0);
         let rows = pin_status_rows(state.info.as_ref(), state.retries);
         crate::widgets::kv_grid(ui, "ctap-pin-status-grid", &rows);
     });
+}
 
-    ui.add_space(8.0);
-    if state.pin_set() {
-        crate::widgets::card_icon(ui, "ctap-pin-change", IconKind::Lock, "修改 PIN", |ui| {
-            super::secret_field(ui, "当前 PIN", &mut state.pin, "当前 PIN");
-            super::secret_field(ui, "新 PIN", &mut state.new_pin, "新 PIN");
-            super::secret_field(ui, "确认新 PIN", &mut state.confirm_pin, "再次输入新 PIN");
-            let (min, max) = pin_length_range(state.info.as_ref());
-            ui.label(egui::RichText::new(format!("长度需在 {min}–{max} 位之间。")).weak());
-            ui.add_space(4.0);
-            if ui.button("修改 PIN").clicked() {
-                if let Err(error) = state.change_pin(device) {
-                    state.status = error;
-                }
-            }
-        });
-    } else {
-        crate::widgets::card_icon(ui, "ctap-pin-set", IconKind::Lock, "设置 PIN", |ui| {
-            super::secret_field(ui, "新 PIN", &mut state.new_pin, "新 PIN");
-            super::secret_field(ui, "确认 PIN", &mut state.confirm_pin, "再次输入 PIN");
-            let (min, max) = pin_length_range(state.info.as_ref());
-            ui.label(egui::RichText::new(format!("长度需在 {min}–{max} 位之间。")).weak());
-            ui.add_space(4.0);
-            if ui.button("设置 PIN").clicked() {
-                if let Err(error) = state.set_pin(device) {
-                    state.status = error;
-                }
-            }
-        });
+/// PIN 输入行：复用 v2 secret 输入框（掩码 + 眼睛按钮）。
+fn pin_secret_field(ui: &mut egui::Ui, label: &str, secret: &mut SecretInput, hint: &str) {
+    let mut visible = secret.visible();
+    crate::widgets::secret_input(ui, label, secret.as_mut_string(), &mut visible, hint);
+    if visible != secret.visible() {
+        secret.toggle_visible();
     }
+}
+
+/// PIN 长度提示（11.5，次要色）。
+fn pin_length_hint(state: &CtapWorkspace, ui: &mut egui::Ui) {
+    let (min, max) = pin_length_range(state.info.as_ref());
+    let t = crate::widgets::current_tokens(ui);
+    ui.add_space(SPACING_XS);
+    ui.label(
+        egui::RichText::new(format!("长度需在 {min}–{max} 位之间。"))
+            .size(FONT_CAPTION)
+            .color(t.text_tertiary),
+    );
+}
+
+/// PIN 表单：未知时只提示刷新；已设置→修改；未设置→首次设置。
+fn pin_form_card(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut egui::Ui) {
+    match state.pin_state() {
+        PinState::Unknown => {
+            crate::widgets::card_icon(
+                ui,
+                "ctap-pin-form-unknown",
+                IconKind::Lock,
+                "PIN 操作",
+                |ui| {
+                    ui.label("尚未读取设备信息，无法判断 PIN 是否已设置。");
+                    let t = crate::widgets::current_tokens(ui);
+                    ui.label(
+                        egui::RichText::new("请点击上方“刷新设备信息”后重试。")
+                            .size(FONT_CAPTION)
+                            .color(t.text_tertiary),
+                    );
+                },
+            );
+        }
+        PinState::Set => {
+            crate::widgets::card_icon(ui, "ctap-pin-change", IconKind::Lock, "修改 PIN", |ui| {
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 10.0;
+                    pin_secret_field(ui, "当前 PIN", &mut state.pin, "当前 PIN");
+                    pin_secret_field(ui, "新 PIN", &mut state.new_pin, "新 PIN");
+                    pin_secret_field(ui, "确认新 PIN", &mut state.confirm_pin, "再次输入新 PIN");
+                });
+                pin_length_hint(state, ui);
+                ui.add_space(SPACING_SM);
+                if crate::widgets::button_primary(ui, "修改 PIN").clicked() {
+                    if let Err(error) = state.change_pin(device) {
+                        state.status = error;
+                    }
+                }
+            });
+        }
+        PinState::NotSet => {
+            crate::widgets::card_icon(ui, "ctap-pin-set", IconKind::Lock, "设置 PIN", |ui| {
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 10.0;
+                    pin_secret_field(ui, "新 PIN", &mut state.new_pin, "新 PIN");
+                    pin_secret_field(ui, "确认 PIN", &mut state.confirm_pin, "再次输入 PIN");
+                });
+                pin_length_hint(state, ui);
+                ui.add_space(SPACING_SM);
+                if crate::widgets::button_primary(ui, "设置 PIN").clicked() {
+                    if let Err(error) = state.set_pin(device) {
+                        state.status = error;
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// 单个 getInfo 选项的摘要徽章（未加载时显示“未知”，缺失显示“未提供”）。
+fn option_badge(ui: &mut egui::Ui, info: Option<&AuthenticatorInfo>, key: &str) {
+    let (text, tone) = match info {
+        None => (format!("{key} 未知"), BadgeTone::Neutral),
+        Some(info) => match info.options.get(key) {
+            Some(true) => (format!("{key} 启用"), BadgeTone::Success),
+            Some(false) => (format!("{key} 禁用"), BadgeTone::Neutral),
+            None => (format!("{key} 未提供"), BadgeTone::Neutral),
+        },
+    };
+    crate::widgets::badge_dot(ui, &text, tone);
+}
+
+/// 右栏：策略摘要（badge）+ 操作提示，填补状态卡旁的空白。
+fn pin_side_panel(state: &CtapWorkspace, ui: &mut egui::Ui) {
+    crate::widgets::card_icon(
+        ui,
+        "ctap-pin-policy-summary",
+        IconKind::Shield,
+        "策略摘要",
+        |ui| {
+            let info = state.info.as_ref();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = SPACING_SM;
+                for key in [
+                    "alwaysUv",
+                    "clientPin",
+                    "pinUvAuthToken",
+                    "authnrCfg",
+                    "setMinPINLength",
+                    "credMgmt",
+                ] {
+                    option_badge(ui, info, key);
+                }
+                if let Some(info) = info {
+                    crate::widgets::badge_dot(
+                        ui,
+                        &format!(
+                            "resident 剩余 {}",
+                            info.remaining_discoverable_credentials
+                                .map(|count| count.to_string())
+                                .unwrap_or_else(|| "未提供".to_owned())
+                        ),
+                        BadgeTone::Info,
+                    );
+                }
+            });
+            ui.add_space(6.0);
+            let t = crate::widgets::current_tokens(ui);
+            ui.label(
+                egui::RichText::new("这些选项来自 getInfo；完整列表见“策略配置”页签。")
+                    .size(FONT_CAPTION)
+                    .color(t.text_tertiary),
+            );
+        },
+    );
+
+    ui.add_space(SPACING_MD);
+    crate::widgets::card_icon(ui, "ctap-pin-hints", IconKind::Help, "提示", |ui| {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = SPACING_SM;
+            ui.label("• PIN 只存在于内存，操作完成后立即清除。");
+            ui.label("• 设置/修改 PIN 可能需要在设备上触摸确认。");
+            if state
+                .retries
+                .and_then(|retries| retries.power_cycle_state)
+                .is_some()
+            {
+                let tokens = crate::widgets::current_tokens(ui);
+                ui.colored_label(
+                    tokens.danger,
+                    "• 设备已锁定：需断电重启（power cycle）后才能继续尝试。",
+                );
+            } else {
+                ui.label("• 剩余重试为 0 时会被锁定，需要断电重启。");
+            }
+        });
+    });
 }
 
 /// 设备声明的 PIN 长度范围；未读取信息时用规范默认值。
@@ -1133,90 +1412,113 @@ fn pin_length_range(info: Option<&AuthenticatorInfo>) -> (usize, usize) {
 
 /// 策略配置页：只读全量配置表 + 可修改项（alwaysUv / minPinLength / force / complexity）。
 fn ui_config_tab(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut egui::Ui) {
-    match &state.info {
-        Some(info) => {
-            let rows = config_rows(info);
-            crate::widgets::card_icon(
-                ui,
-                "ctap-config-readonly",
-                IconKind::Shield,
-                "只读配置（getInfo）",
-                |ui| {
-                    ui.label(
-                        egui::RichText::new(
-                            "与 picokey config show 对齐；虚线以下的策略只能通过设备命令修改。",
-                        )
-                        .weak(),
-                    );
-                    crate::widgets::kv_grid(ui, "ctap-config-grid", &rows);
-                },
-            );
-        }
-        None => crate::widgets::empty_state(ui, "📭", "尚未读取设备信息：点击上方“刷新设备信息”。"),
-    }
+    // 自动加载后的 info 在这里显示完整配置；读取失败时只提示刷新。
+    let Some((rows, always_uv)) = state
+        .info
+        .as_ref()
+        .map(|info| (config_rows(info), info.supports("alwaysUv")))
+    else {
+        crate::widgets::empty_state(ui, "📭", "请先刷新设备信息");
+        return;
+    };
 
-    ui.add_space(8.0);
+    crate::widgets::card_icon(
+        ui,
+        "ctap-config-readonly",
+        IconKind::Shield,
+        "只读配置（getInfo）",
+        |ui| {
+            let t = crate::widgets::current_tokens(ui);
+            ui.label(
+                egui::RichText::new(
+                    "与 picokey config show 对齐；虚线以下的策略只能通过设备命令修改。",
+                )
+                .size(FONT_CAPTION)
+                .color(t.text_tertiary),
+            );
+            ui.add_space(SPACING_SM);
+            crate::widgets::kv_grid(ui, "ctap-config-grid", &rows);
+        },
+    );
+
+    ui.add_space(SPACING_MD);
     crate::widgets::card_icon(
         ui,
         "ctap-config-write",
         IconKind::Shield,
         "可修改项（需要 PIN）",
         |ui| {
-            super::secret_field(ui, "PIN", &mut state.pin, "配置操作需要 PIN");
-            ui.horizontal_wrapped(|ui| {
-                ui.label("最小 PIN 长度");
-                ui.add(egui::DragValue::new(&mut state.min_pin_length).range(4..=63));
-                ui.checkbox(&mut state.force_change_pin, "下次强制修改 PIN");
-                ui.checkbox(&mut state.pin_complexity_policy, "启用复杂度策略");
+            pin_secret_field(ui, "PIN", &mut state.pin, "配置操作需要 PIN");
+            ui.add_space(SPACING_SM);
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = SPACING_SM;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("最小 PIN 长度");
+                    ui.add(egui::DragValue::new(&mut state.min_pin_length).range(4..=63));
+                });
+                crate::widgets::checkbox(ui, "下次强制修改 PIN", &mut state.force_change_pin);
+                crate::widgets::checkbox(ui, "启用复杂度策略", &mut state.pin_complexity_policy);
             });
+            ui.add_space(SPACING_SM);
             ui.horizontal_wrapped(|ui| {
-                if ui.button("写入配置").clicked() {
+                if crate::widgets::button_primary(ui, "写入配置").clicked() {
                     if let Err(error) = state.apply_config(device) {
                         state.status = error;
                     }
                 }
-                let always_uv = state
-                    .info
-                    .as_ref()
-                    .map(|info| info.supports("alwaysUv"))
-                    .unwrap_or(false);
                 let toggle = if always_uv {
                     "关闭 alwaysUv"
                 } else {
                     "开启 alwaysUv"
                 };
-                if ui.button(toggle).clicked() {
+                if crate::widgets::button_secondary(ui, toggle).clicked() {
                     if let Err(error) = state.toggle_always_uv(device) {
                         state.status = error;
                     }
                 }
             });
+            ui.add_space(SPACING_SM);
+            let t = crate::widgets::current_tokens(ui);
             ui.label(
                 egui::RichText::new("alwaysUv 会强制后续所有认证使用 UV；配置写入后会立即生效。")
-                    .weak(),
+                    .size(FONT_CAPTION)
+                    .color(t.text_tertiary),
             );
         },
     );
 }
 
-/// 危险操作页：独立红色危险区，重置说明与按钮只出现在这里。
+/// 危险操作页：独立红色危险区（最大宽 640），重置说明与按钮只出现在这里。
 fn ui_danger_tab(state: &mut CtapWorkspace, ui: &mut egui::Ui) {
-    crate::widgets::danger_card(
-        ui,
-        "ctap-danger-reset",
-        "重置设备（不可撤销）",
-        |ui| {
-            ui.label("重置会清空设备上的全部 passkey、PIN 与配置。");
-            ui.label(egui::RichText::new("操作需要输入 RESET 强确认，并在设备上触摸按钮。").weak());
-            ui.add_space(6.0);
-            if ui.button("重置设备…").clicked() {
-                state.request_reset();
-            }
-            if state.confirm.is_pending() {
-                ui.label(egui::RichText::new("确认框已打开：请输入 RESET 完成确认。").weak());
-            }
-        },
-    );
+    ui.scope(|ui| {
+        ui.set_max_width(640.0);
+        crate::widgets::danger_card(
+            ui,
+            "ctap-danger-reset",
+            "重置设备（不可撤销）",
+            |ui| {
+                ui.label("重置会清空设备上的全部 passkey、PIN 与配置。");
+                let t = crate::widgets::current_tokens(ui);
+                ui.label(
+                    egui::RichText::new("操作需要输入 RESET 强确认，并在设备上触摸按钮。")
+                        .size(FONT_CAPTION)
+                        .color(t.text_tertiary),
+                );
+                ui.add_space(SPACING_SM);
+                if crate::widgets::button_danger_soft(ui, "重置设备…").clicked() {
+                    state.request_reset();
+                }
+                if state.confirm.is_pending() {
+                    ui.add_space(SPACING_XS);
+                    ui.label(
+                        egui::RichText::new("确认框已打开：请输入 RESET 完成确认。")
+                            .size(FONT_CAPTION)
+                            .color(t.text_tertiary),
+                    );
+                }
+            },
+        );
+    });
 }
 
 /// resident passkey 列表/搜索/删除页面。
@@ -1576,7 +1878,23 @@ fn ui_passkey_export(state: &mut CtapWorkspace, ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_ctap::{sample_resident, CtapError, FakeDevice, ResidentRp};
+    use core_ctap::{sample_resident, CtapError, FakeCall, FakeDevice, ResidentRp};
+
+    /// 统计 FakeDevice 记录的某类调用次数（调用日志不含敏感内容）。
+    fn call_count(device: &FakeDevice, predicate: impl Fn(&FakeCall) -> bool) -> usize {
+        device.calls().iter().filter(|call| predicate(call)).count()
+    }
+
+    /// 最小窗口尺寸（960x640）下的 headless 输入，用于覆盖两栏布局。
+    fn raw_input_min_window() -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(960.0, 640.0),
+            )),
+            ..egui::RawInput::default()
+        }
+    }
 
     /// 测试用的 resident 行（只填展示需要的字段）。
     fn resident_row(rp_id: &str) -> ResidentRow {
@@ -1706,6 +2024,78 @@ mod tests {
                 }
             }
             Ok(groups)
+        }
+
+        fn delete_resident_credential(
+            &mut self,
+            pin: &str,
+            rp_id: &str,
+            credential_id: &[u8],
+        ) -> core_ctap::Result<()> {
+            self.inner
+                .delete_resident_credential(pin, rp_id, credential_id)
+        }
+
+        fn toggle_always_uv(&mut self, pin: &str) -> core_ctap::Result<()> {
+            self.inner.toggle_always_uv(pin)
+        }
+
+        fn set_min_pin_length(
+            &mut self,
+            pin: &str,
+            update: MinPinLengthUpdate,
+        ) -> core_ctap::Result<()> {
+            self.inner.set_min_pin_length(pin, update)
+        }
+
+        fn reset(&mut self, confirmation: &str) -> core_ctap::Result<()> {
+            self.inner.reset(confirmation)
+        }
+    }
+
+    /// 包装 FakeDevice：只让 `info` 失败，并记录调用次数（验证不循环重试）。
+    struct InfoFails {
+        inner: FakeDevice,
+        info_calls: usize,
+    }
+
+    impl InfoFails {
+        fn new() -> Self {
+            Self {
+                inner: FakeDevice::new(),
+                info_calls: 0,
+            }
+        }
+    }
+
+    impl Device for InfoFails {
+        fn info(&mut self) -> core_ctap::Result<AuthenticatorInfo> {
+            self.info_calls += 1;
+            Err(CtapError::Unsupported("测试注入：设备信息不可用"))
+        }
+
+        fn pin_retries(&mut self) -> core_ctap::Result<PinRetries> {
+            self.inner.pin_retries()
+        }
+
+        fn pin_set(&mut self, pin: &str) -> core_ctap::Result<()> {
+            self.inner.pin_set(pin)
+        }
+
+        fn pin_change(&mut self, old_pin: &str, new_pin: &str) -> core_ctap::Result<()> {
+            self.inner.pin_change(old_pin, new_pin)
+        }
+
+        fn credential_metadata(&mut self, pin: &str) -> core_ctap::Result<CredentialMetadata> {
+            self.inner.credential_metadata(pin)
+        }
+
+        fn resident_credentials(
+            &mut self,
+            pin: &str,
+            rp_filter: Option<&str>,
+        ) -> core_ctap::Result<Vec<ResidentRp>> {
+            self.inner.resident_credentials(pin, rp_filter)
         }
 
         fn delete_resident_credential(
@@ -1896,6 +2286,187 @@ mod tests {
         assert_eq!(retries_tone(3), BadgeTone::Warning);
         assert_eq!(retries_tone(1), BadgeTone::Warning);
         assert_eq!(retries_tone(0), BadgeTone::Danger);
+    }
+
+    // -- PIN 三态与自动加载 --------------------------------------------------
+
+    #[test]
+    fn pin_state_distinguishes_unknown_from_not_set() {
+        assert_eq!(PinState::from_info(None), PinState::Unknown);
+        let mut info = AuthenticatorInfo::default();
+        assert_eq!(PinState::from_info(Some(&info)), PinState::NotSet);
+        info.options.insert("clientPin".to_owned(), true);
+        assert_eq!(PinState::from_info(Some(&info)), PinState::Set);
+
+        assert_eq!(PinState::Unknown.label(), "未知");
+        assert_eq!(PinState::Unknown.tone(), BadgeTone::Neutral);
+        assert_eq!(PinState::Set.label(), "已设置");
+        assert_eq!(PinState::Set.tone(), BadgeTone::Success);
+        assert_eq!(PinState::NotSet.label(), "未设置");
+        assert_eq!(PinState::NotSet.tone(), BadgeTone::Warning);
+
+        // 表单分支：未知时不显示表单。
+        assert_eq!(PinState::Unknown.form_title(), None);
+        assert_eq!(PinState::Set.form_title(), Some("修改 PIN"));
+        assert_eq!(PinState::NotSet.form_title(), Some("设置 PIN"));
+
+        let workspace = CtapWorkspace::default();
+        assert!(!workspace.auto_load_attempted);
+        assert_eq!(workspace.pin_state(), PinState::Unknown);
+    }
+
+    #[test]
+    fn first_frame_auto_loads_pin_state_and_retries() {
+        let ctx = egui::Context::default();
+        let mut device = FakeDevice::with_pin("1234").with_retries(6);
+        let mut state = CtapWorkspace::default();
+
+        let mut output = ctx.run_ui(raw_input_min_window(), |ui| {
+            ui_pin_config(&mut state, &mut device, ui);
+        });
+        output.textures_delta.clear();
+
+        assert!(state.auto_load_attempted);
+        assert_eq!(state.pin_state(), PinState::Set);
+        assert_eq!(state.retries.map(|retries| retries.retries), Some(6));
+        assert_eq!(
+            call_count(&device, |call| matches!(call, FakeCall::Info)),
+            1
+        );
+        assert_eq!(
+            call_count(&device, |call| matches!(call, FakeCall::PinRetries)),
+            1
+        );
+        assert!(!state.status.contains("1234"), "状态不得包含 PIN");
+    }
+
+    #[test]
+    fn auto_load_attempts_only_once_after_success() {
+        let ctx = egui::Context::default();
+        let mut device = FakeDevice::new();
+        let mut state = CtapWorkspace::default();
+
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui_pin_config(&mut state, &mut device, ui);
+            });
+            output.textures_delta.clear();
+        }
+
+        assert_eq!(
+            call_count(&device, |call| matches!(call, FakeCall::Info)),
+            1
+        );
+        assert_eq!(
+            call_count(&device, |call| matches!(call, FakeCall::PinRetries)),
+            1
+        );
+
+        // 手动“刷新设备信息”仍可再次读取。
+        state.refresh(&mut device).unwrap();
+        assert_eq!(
+            call_count(&device, |call| matches!(call, FakeCall::Info)),
+            2
+        );
+    }
+
+    #[test]
+    fn auto_load_failure_is_reported_once_in_chinese_without_panic() {
+        let ctx = egui::Context::default();
+        let mut device = InfoFails::new();
+        let mut state = CtapWorkspace::default();
+
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui_pin_config(&mut state, &mut device, ui);
+            });
+            output.textures_delta.clear();
+        }
+
+        assert_eq!(device.info_calls, 1, "失败后不得循环重试");
+        assert!(state.info.is_none());
+        assert_eq!(state.pin_state(), PinState::Unknown);
+        assert!(state.status.starts_with("读取设备信息失败"));
+        assert!(
+            state
+                .status
+                .chars()
+                .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch)),
+            "状态必须是中文原因：{}",
+            state.status
+        );
+    }
+
+    #[test]
+    fn pin_status_rows_cover_config_fields_and_missing_values() {
+        let mut info = sample_info();
+        info.options.insert("clientPin".to_owned(), true);
+        info.remaining_discoverable_credentials = Some(7);
+        let rows = pin_status_rows(
+            Some(&info),
+            Some(PinRetries {
+                retries: 5,
+                power_cycle_state: None,
+            }),
+        );
+
+        for key in [
+            "PIN 状态",
+            "剩余重试次数",
+            "PIN 长度范围",
+            "强制修改 PIN",
+            "PIN 复杂度策略",
+            "alwaysUv",
+            "clientPin",
+            "pinUvAuthToken",
+            "authnrCfg",
+            "setMinPINLength",
+            "credMgmt",
+            "剩余 resident 槽位",
+        ] {
+            assert!(
+                rows.iter().any(|(row_key, _)| row_key == key),
+                "缺少字段：{key}"
+            );
+        }
+        assert_eq!(row_value(&rows, "PIN 状态"), "已设置");
+        assert_eq!(row_value(&rows, "剩余重试次数"), "5 次");
+        assert_eq!(row_value(&rows, "PIN 长度范围"), "6–40 位");
+        assert_eq!(row_value(&rows, "alwaysUv"), "启用");
+        assert_eq!(row_value(&rows, "clientPin"), "启用");
+        assert_eq!(row_value(&rows, "pinUvAuthToken"), "未提供");
+        assert_eq!(row_value(&rows, "authnrCfg"), "未提供");
+        assert_eq!(row_value(&rows, "剩余 resident 槽位"), "7");
+    }
+
+    #[test]
+    fn pin_values_never_leak_into_status_or_debug() {
+        let mut state = CtapWorkspace::default();
+        state.pin.set("987654");
+        state.new_pin.set("112233");
+        state.confirm_pin.set("112233");
+        state.status = "等待操作".to_owned();
+
+        for secret in ["987654", "112233"] {
+            assert!(!state.status.contains(secret));
+            assert!(!format!("{state:?}").contains(secret), "Debug 不得包含 PIN");
+        }
+
+        let rows = pin_status_rows(state.info.as_ref(), state.retries);
+        let joined: String = rows
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect();
+        assert!(!joined.contains("987654"));
+
+        // 错误路径的错误文本同样不含 PIN。
+        let mut device = FakeDevice::with_pin("1234");
+        state.pin.set("999900");
+        state.new_pin.set("4321");
+        state.confirm_pin.set("4321");
+        let error = state.change_pin(&mut device).unwrap_err();
+        assert!(!error.contains("999900"));
+        assert!(!state.status.contains("999900"));
     }
 
     // -- Passkey 库存与枚举错误 --------------------------------------------

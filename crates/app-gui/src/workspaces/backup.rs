@@ -14,6 +14,7 @@ use core_backup::picotool::{
 use crate::icons::IconKind;
 use crate::notifications::{NotificationRing, NotifyLevel};
 use crate::state::{ConfirmGate, ConfirmKind, Confirmed, Task, TaskUpdate};
+use crate::theme::{FONT_BODY, FONT_CAPTION, FONT_LABEL, FONT_MONO};
 use crate::widgets::{self, BadgeTone, ProgressState};
 
 /// 向导模式。
@@ -426,29 +427,109 @@ impl BackupWorkspace {
 // UI
 // ---------------------------------------------------------------------------
 
-/// 四步向导步骤条：已完成（绿）、当前（强调色）、失败（红）、未到达（次要色）。
+/// 步骤条几何：圆直径、整条高度、圆与标签间距（规格 9.7）。
+const STEP_CIRCLE: f32 = 20.0;
+const STEP_BAR_HEIGHT: f32 = 40.0;
+const STEP_LABEL_GAP: f32 = 6.0;
+
+/// 三种向导模式的固定顺序（与分段控件索引一致）。
+const MODES: [BackupMode; 3] = [
+    BackupMode::Backup,
+    BackupMode::Restore,
+    BackupMode::FlashFirmware,
+];
+
+/// 模式在分段控件中的索引。
+fn mode_index(mode: BackupMode) -> usize {
+    MODES.iter().position(|item| *item == mode).unwrap_or(0)
+}
+
+/// 单个步骤圆：完成 success 实心 Check、进行中 accent 环、未开始空心、失败 danger 实心 X。
+fn draw_step_circle(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    state: StepState,
+    t: crate::theme::DesignTokens,
+) {
+    let center = rect.center();
+    let radius = STEP_CIRCLE / 2.0;
+    match state {
+        StepState::Done => {
+            ui.painter().circle_filled(center, radius, t.success);
+            let fg = if t.is_dark {
+                t.surface_0
+            } else {
+                egui::Color32::WHITE
+            };
+            crate::icons::paint_icon(ui.painter(), rect.shrink(4.0), IconKind::Check, fg);
+        }
+        StepState::Active => {
+            ui.painter().circle_filled(center, radius, t.accent_soft);
+            ui.painter()
+                .circle_stroke(center, radius - 1.0, egui::Stroke::new(2.0, t.accent));
+            ui.painter().circle_filled(center, 3.0, t.accent);
+        }
+        StepState::Pending => {
+            ui.painter().circle_stroke(
+                center,
+                radius - 0.5,
+                egui::Stroke::new(1.0, t.border_strong),
+            );
+        }
+        StepState::Failed => {
+            ui.painter().circle_filled(center, radius, t.danger);
+            let fg = if t.is_dark {
+                t.surface_0
+            } else {
+                egui::Color32::WHITE
+            };
+            crate::icons::paint_icon(ui.painter(), rect.shrink(4.0), IconKind::Danger, fg);
+        }
+    }
+}
+
+/// 四步向导步骤条（规格 9.7）：圆 20 + 6 + 标签 12，步骤间 1px 连接线。
 fn step_bar(ui: &mut egui::Ui, step: WizardStep) {
     let t = widgets::current_tokens(ui);
     let states = step_states(step);
-    ui.horizontal_wrapped(|ui| {
+    let mut circles = Vec::with_capacity(WIZARD_STEPS.len());
+    let mut label_right = Vec::with_capacity(WIZARD_STEPS.len());
+    ui.horizontal(|ui| {
+        ui.set_min_height(STEP_BAR_HEIGHT);
         for (index, (label, state)) in WIZARD_STEPS.iter().zip(states).enumerate() {
             if index > 0 {
-                ui.label(egui::RichText::new("›").color(t.text_secondary));
+                ui.add_space(8.0);
             }
-            let (color, text) = match state {
-                StepState::Pending => (t.text_secondary, (*label).to_owned()),
-                StepState::Active => (t.accent, format!("{label}（进行中）")),
-                StepState::Done => (t.success, format!("✓ {label}")),
-                StepState::Failed => (t.danger, format!("✗ {label}")),
+            let (rect, _) =
+                ui.allocate_exact_size(egui::Vec2::splat(STEP_CIRCLE), egui::Sense::hover());
+            draw_step_circle(ui, rect, state, t);
+            circles.push(rect);
+            ui.add_space(STEP_LABEL_GAP);
+            let color = match state {
+                StepState::Pending => t.text_secondary,
+                StepState::Active => t.accent,
+                StepState::Done => t.success,
+                StepState::Failed => t.danger,
             };
-            let rich = egui::RichText::new(text).color(color);
-            ui.label(if state == StepState::Active {
-                rich.strong()
-            } else {
-                rich
-            });
+            let mut text = egui::RichText::new(*label).size(FONT_LABEL).color(color);
+            if state == StepState::Active {
+                text = text.strong();
+            }
+            let response = ui.label(text);
+            label_right.push(response.rect.right());
         }
     });
+    for (index, circle) in circles.iter().enumerate().take(circles.len() - 1) {
+        let start = label_right[index] + 8.0;
+        let end = circles[index + 1].left() - 8.0;
+        if end > start {
+            ui.painter().hline(
+                start..=end,
+                circle.center().y,
+                egui::Stroke::new(1.0, t.border_subtle),
+            );
+        }
+    }
 }
 
 /// 通知级别的语义色调（消息列表的圆点徽章）。
@@ -461,6 +542,52 @@ fn message_tone(level: NotifyLevel) -> BadgeTone {
     }
 }
 
+/// 一条消息：徽章 20 + 8 + 文字 13，行高 26（规格 9.7）。
+fn message_row(ui: &mut egui::Ui, level: NotifyLevel, message: &str) {
+    let t = widgets::current_tokens(ui);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::hover());
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            widgets::badge_dot(ui, level.label(), message_tone(level));
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new(message)
+                    .size(FONT_BODY)
+                    .color(t.text_primary),
+            );
+        },
+    );
+}
+
+/// 结果键值表：键 11.5 次要色，值 mono 12（规格 9.7）。
+fn result_table(ui: &mut egui::Ui, rows: &[(String, String)]) {
+    let t = widgets::current_tokens(ui);
+    egui::Grid::new("backup-results-grid")
+        .num_columns(2)
+        .striped(true)
+        .spacing([16.0, 8.0])
+        .show(ui, |ui| {
+            for (key, value) in widgets::normalize_kv_rows(rows) {
+                ui.label(
+                    egui::RichText::new(key)
+                        .size(FONT_CAPTION)
+                        .color(t.text_secondary),
+                );
+                ui.label(
+                    egui::RichText::new(value)
+                        .monospace()
+                        .size(FONT_MONO)
+                        .color(t.text_primary),
+                );
+                ui.end_row();
+            }
+        });
+}
+
 /// 备份/恢复/刷机页面。
 ///
 /// `runner` 由应用注入；`enabled=false`（演示后端）时禁用会写真实文件的操作。
@@ -471,128 +598,167 @@ pub fn ui(
     ui: &mut egui::Ui,
 ) {
     state.poll();
+    let t = widgets::current_tokens(ui);
 
+    // 模式行：图标 + 分段控件 + 右侧阶段。
     ui.horizontal(|ui| {
-        let t = widgets::current_tokens(ui);
         crate::icons::icon(ui, IconKind::Backup, 16.0, t.accent);
-        for mode in [
-            BackupMode::Backup,
-            BackupMode::Restore,
-            BackupMode::FlashFirmware,
-        ] {
-            ui.selectable_value(&mut state.mode, mode, mode.label());
+        let labels: Vec<&str> = MODES.iter().map(|mode| mode.label()).collect();
+        let mut selected = mode_index(state.mode);
+        if widgets::segmented(ui, "backup-mode", &labels, &mut selected) {
+            state.mode = MODES[selected];
         }
-        ui.label(egui::RichText::new(format!("阶段：{}", state.step.label())).weak());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                egui::RichText::new(format!("阶段：{}", state.step.label()))
+                    .size(FONT_CAPTION)
+                    .color(t.text_tertiary),
+            );
+        });
     });
 
-    ui.add_space(6.0);
+    ui.add_space(8.0);
     step_bar(ui, state.step);
 
+    // 演示警告行。
     if !enabled {
-        ui.colored_label(
-            widgets::current_tokens(ui).warning,
-            "演示后端：备份/恢复/刷机已禁用（不会写真实文件或访问设备）。",
-        );
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            widgets::badge_dot(ui, "演示后端", BadgeTone::Warning);
+            ui.label(
+                egui::RichText::new("备份/恢复/刷机已禁用（不会写真实文件或访问设备）。")
+                    .size(FONT_BODY)
+                    .color(t.warning),
+            );
+        });
     }
 
-    ui.add_space(6.0);
+    // BOOTSEL 提示卡。
+    ui.add_space(8.0);
     widgets::card_icon(ui, "backup-bootsel", IconKind::Usb, "BOOTSEL 提示", |ui| {
-        ui.label("1. 拔下设备  2. 按住 BOOTSEL/BOOT  3. 插上 USB  4. 出现 RPI-RP2 后松开");
-        ui.label(egui::RichText::new(BOOTSEL_HINT).weak());
+        ui.label(
+            egui::RichText::new(
+                "1. 拔下设备    2. 按住 BOOTSEL/BOOT    3. 插上 USB    4. 出现 RPI-RP2 后松开",
+            )
+            .size(FONT_BODY),
+        );
+        ui.label(
+            egui::RichText::new(BOOTSEL_HINT)
+                .size(FONT_CAPTION)
+                .color(t.text_tertiary),
+        );
         if let Some(hint) = &state.bootsel_hint {
-            ui.label(egui::RichText::new(hint).strong());
+            ui.label(
+                egui::RichText::new(hint)
+                    .size(FONT_BODY)
+                    .strong()
+                    .color(t.text_primary),
+            );
         }
     });
 
-    ui.add_space(6.0);
+    // 路径行。
+    ui.add_space(8.0);
     ui.horizontal(|ui| {
-        let t = widgets::current_tokens(ui);
         crate::icons::icon(ui, IconKind::Export, 16.0, t.text_secondary);
-        ui.label(egui::RichText::new(state.mode.path_label()).strong());
+        ui.label(
+            egui::RichText::new(state.mode.path_label())
+                .size(FONT_BODY)
+                .strong(),
+        );
     });
-    match state.mode {
-        BackupMode::Backup => {
-            ui.add(
-                egui::TextEdit::singleline(&mut state.output_path)
-                    .hint_text("/path/to/picokey-backup.uf2"),
-            );
-        }
-        BackupMode::Restore => {
-            ui.add(
-                egui::TextEdit::singleline(&mut state.input_path)
-                    .hint_text("/path/to/picokey-backup.bin"),
-            );
-        }
-        BackupMode::FlashFirmware => {
-            ui.add(
-                egui::TextEdit::singleline(&mut state.firmware_path)
-                    .hint_text("/path/to/firmware.uf2"),
-            );
-        }
-    }
+    ui.add_space(4.0);
+    let mode = state.mode;
+    let (path, hint) = match mode {
+        BackupMode::Backup => (&mut state.output_path, "/path/to/picokey-backup.uf2"),
+        BackupMode::Restore => (&mut state.input_path, "/path/to/picokey-backup.bin"),
+        BackupMode::FlashFirmware => (&mut state.firmware_path, "/path/to/firmware.uf2"),
+    };
+    let width = ui.available_width();
+    widgets::text_input_sized(ui, path, hint, width);
 
+    // 动作行：主按钮 + 刷新 + spinner。
+    ui.add_space(8.0);
     ui.horizontal(|ui| {
-        if ui
-            .add_enabled(enabled && !state.is_busy(), egui::Button::new("开始…"))
-            .clicked()
-        {
+        if widgets::button_primary_enabled(ui, "开始…", enabled && !state.is_busy()).clicked() {
             state.request();
         }
-        if ui
-            .add_enabled(!state.is_busy(), egui::Button::new("刷新进度"))
-            .clicked()
-        {
+        if widgets::button_secondary_enabled(ui, "刷新进度", !state.is_busy()).clicked() {
             state.poll();
         }
         if state.is_busy() {
-            ui.spinner();
+            ui.add(egui::Spinner::new().size(16.0));
         }
     });
 
+    // 进度卡。
     if let Some(progress) = &state.progress {
-        ui.add_space(6.0);
-        crate::widgets::progress_bar(ui, progress);
+        ui.add_space(8.0);
+        widgets::card_frame(t).show(ui, |ui| {
+            widgets::progress_bar(ui, progress);
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(format!("阶段：{}", state.step.label()))
+                    .size(FONT_CAPTION)
+                    .color(t.text_tertiary),
+            );
+        });
     }
 
+    // 消息列表。
     if !state.messages.is_empty() {
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         egui::ScrollArea::vertical()
             .max_height(160.0)
+            .auto_shrink([false, true])
             .show(ui, |ui| {
                 for message in state.messages.items() {
-                    ui.horizontal(|ui| {
-                        widgets::badge_dot(ui, message.level.label(), message_tone(message.level));
-                        ui.label(&message.message);
-                    });
+                    message_row(ui, message.level, &message.message);
                 }
             });
     }
 
+    // 结果卡。
     let rows = state.result_rows();
     if !rows.is_empty() {
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         widgets::card_icon(
             ui,
             "backup-results",
             IconKind::Backup,
             "备份结果",
             |ui| {
-                widgets::badge_dot(ui, "已完成", BadgeTone::Success);
-                ui.add_space(4.0);
-                widgets::kv_grid(ui, "backup-results-grid", &rows);
+                ui.horizontal(|ui| {
+                    widgets::badge_dot(ui, "已完成", BadgeTone::Success);
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new("镜像与校验文件已写出")
+                            .size(FONT_CAPTION)
+                            .color(t.text_tertiary),
+                    );
+                });
+                ui.add_space(8.0);
+                result_table(ui, &rows);
             },
         );
     }
 
     // 备份完成后设备仍停在 BOOTSEL：提供手动重启（演示后端禁用）。
     if state.mode == BackupMode::Backup && state.step == WizardStep::Done {
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let allowed = can_reboot(state.mode, state.step, state.is_busy(), enabled);
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(allowed, egui::Button::new("重启设备（退出 BOOTSEL）"))
-                .clicked()
-            {
+            let tip = if !enabled {
+                "演示后端：重启按钮已禁用"
+            } else if !allowed {
+                "备份完成后才可重启设备"
+            } else {
+                "让设备退出 BOOTSEL 并重新启动"
+            };
+            let response =
+                widgets::button_secondary_enabled(ui, "重启设备（退出 BOOTSEL）", allowed);
+            let response = widgets::with_tooltip(response, tip);
+            if response.clicked() {
                 match runner.reboot() {
                     Ok(()) => {
                         state.status = "已请求设备重启，等待 RPI-RP2 消失…".to_owned();
@@ -603,14 +769,28 @@ pub fn ui(
                 }
             }
             if !enabled {
-                ui.label(egui::RichText::new("演示后端：重启按钮已禁用。").weak());
+                ui.label(
+                    egui::RichText::new("演示后端：重启按钮已禁用。")
+                        .size(FONT_CAPTION)
+                        .color(t.text_tertiary),
+                );
             }
         });
     }
 
+    // 状态行。
     if !state.status.is_empty() {
-        ui.add_space(6.0);
-        ui.label(&state.status);
+        ui.add_space(8.0);
+        let tone = match state.step {
+            WizardStep::Failed => BadgeTone::Danger,
+            WizardStep::Done => BadgeTone::Success,
+            _ => BadgeTone::Neutral,
+        };
+        ui.horizontal_wrapped(|ui| {
+            widgets::badge_dot(ui, state.step.label(), tone);
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(&state.status).size(FONT_BODY));
+        });
     }
 
     if let Some(confirmed) = super::confirm_modal(ui.ctx(), &mut state.confirm) {

@@ -19,7 +19,8 @@ use zeroize::Zeroizing;
 
 use crate::icons::IconKind;
 use crate::state::{ConfirmGate, ConfirmKind, Confirmed, SecretInput, Task, TaskUpdate};
-use crate::widgets::{BadgeTone, ProgressState};
+use crate::theme::{FONT_BODY, FONT_CAPTION, FONT_LABEL, FONT_MONO, FONT_SECTION, RADIUS_CARD};
+use crate::widgets::{self, BadgeTone, ProgressState};
 
 /// 结构摘要的 UI 视图（不含任何密钥材料）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -529,52 +530,223 @@ impl OfflineWorkspace {
 // UI
 // ---------------------------------------------------------------------------
 
-pub fn ui(state: &mut OfflineWorkspace, ui: &mut egui::Ui) {
-    use crate::widgets;
+/// 折叠卡片的展开状态保存在 egui 内存里（不落盘、不改 `state.rs`）。
+fn card_id(id: &str) -> egui::Id {
+    egui::Id::unique(("offline-card", id.to_owned()))
+}
 
+fn card_open(ui: &egui::Ui, id: &str, default_open: bool) -> bool {
+    ui.data_mut(|data| data.get_temp::<bool>(card_id(id)).unwrap_or(default_open))
+}
+
+fn set_card_open(ui: &egui::Ui, id: &str, open: bool) {
+    ui.data_mut(|data| data.insert_temp(card_id(id), open));
+}
+
+/// 折叠头（规格 6.17 风格）：chevron 14 + 8 + 图标 16 + 8 + 标题 15/600。
+fn card_header(ui: &mut egui::Ui, kind: IconKind, title: &str, danger: bool, open: &mut bool) {
+    let t = widgets::current_tokens(ui);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), egui::Sense::click());
+    if response.clicked() {
+        *open = !*open;
+    }
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(6), t.accent_surface(0.06));
+    }
+    let chevron = if *open {
+        IconKind::ChevronDown
+    } else {
+        IconKind::ChevronRight
+    };
+    let chevron_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 7.0 + 7.0, rect.center().y),
+        egui::Vec2::splat(14.0),
+    );
+    crate::icons::paint_icon(ui.painter(), chevron_rect, chevron, t.text_secondary);
+
+    let (icon_color, title_color) = if danger {
+        (t.danger, t.danger)
+    } else {
+        (t.accent, t.text_primary)
+    };
+    let icon_rect = egui::Rect::from_center_size(
+        egui::pos2(chevron_rect.right() + 8.0 + 8.0, rect.center().y),
+        egui::Vec2::splat(16.0),
+    );
+    crate::icons::paint_icon(ui.painter(), icon_rect, kind, icon_color);
+    let galley = ui.painter().layout_no_wrap(
+        title.to_owned(),
+        egui::FontId::proportional(FONT_SECTION),
+        title_color,
+    );
+    let size = galley.size();
+    ui.painter().galley(
+        egui::pos2(icon_rect.right() + 8.0, rect.center().y - size.y / 2.0),
+        galley,
+        title_color,
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand);
+}
+
+/// 可折叠卡片：普通卡片或危险卡片 + 折叠头 + 展开内容。
+fn collapsible_card(
+    ui: &mut egui::Ui,
+    id: &str,
+    kind: IconKind,
+    title: &str,
+    danger: bool,
+    default_open: bool,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    let t = widgets::current_tokens(ui);
+    let mut open = card_open(ui, id, default_open);
+    let frame = if danger {
+        widgets::danger_frame(t)
+    } else {
+        widgets::card_frame(t)
+    };
+    frame.show(ui, |ui| {
+        card_header(ui, kind, title, danger, &mut open);
+        if open {
+            ui.add_space(8.0);
+            body(ui);
+        }
+    });
+    set_card_open(ui, id, open);
+}
+
+/// 说明文字：11.5 text-tertiary。
+fn caption(ui: &mut egui::Ui, text: &str) {
+    let t = widgets::current_tokens(ui);
+    ui.label(
+        egui::RichText::new(text)
+            .size(FONT_CAPTION)
+            .color(t.text_tertiary),
+    );
+}
+
+/// 警告行：Warning 14 warning + 文字 warning，行距 4。
+fn warning_line(ui: &mut egui::Ui, text: &str) {
+    let t = widgets::current_tokens(ui);
+    ui.horizontal_wrapped(|ui| {
+        crate::icons::icon(ui, IconKind::Warning, 14.0, t.warning);
+        ui.add(egui::Label::new(egui::RichText::new(text).size(FONT_BODY).color(t.warning)).wrap());
+    });
+    ui.add_space(4.0);
+}
+
+/// 键值表：键列固定 140（规格 9.8）。
+fn kv_rows(ui: &mut egui::Ui, id: &str, rows: &[(String, String)]) {
+    let t = widgets::current_tokens(ui);
+    egui::Grid::new(id)
+        .num_columns(2)
+        .striped(true)
+        .spacing([16.0, 8.0])
+        .show(ui, |ui| {
+            for (key, value) in widgets::normalize_kv_rows(rows) {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(140.0, 18.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.label(
+                            egui::RichText::new(key)
+                                .size(FONT_CAPTION)
+                                .color(t.text_secondary),
+                        );
+                    },
+                );
+                ui.label(
+                    egui::RichText::new(value)
+                        .size(FONT_BODY)
+                        .color(t.text_primary),
+                );
+                ui.end_row();
+            }
+        });
+}
+
+/// 缩进的元数据行（mono 可选）。
+fn meta_line(ui: &mut egui::Ui, text: &str, mono: bool) {
+    let t = widgets::current_tokens(ui);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        let mut rich = egui::RichText::new(text)
+            .size(FONT_CAPTION)
+            .color(t.text_secondary);
+        if mono {
+            rich = rich.monospace();
+        }
+        ui.label(rich);
+    });
+}
+
+/// secret 输入行：复用 v2 secret 输入（掩码 + 眼睛按钮），值只存在内存。
+fn secret_row(ui: &mut egui::Ui, label: &str, secret: &mut SecretInput, hint: &str) {
+    let mut visible = secret.visible();
+    widgets::secret_input(ui, label, secret.as_mut_string(), &mut visible, hint);
+    if visible != secret.visible() {
+        secret.toggle_visible();
+    }
+}
+
+pub fn ui(state: &mut OfflineWorkspace, ui: &mut egui::Ui) {
     state.poll();
+    let t = widgets::current_tokens(ui);
 
     // 共享输入：所有离线操作都围绕同一个备份文件。
     widgets::toolbar(ui, |ui| {
-        ui.label("备份文件");
-        ui.add(
-            egui::TextEdit::singleline(&mut state.backup_path)
-                .hint_text("/path/to/backup.bin")
-                .desired_width(320.0),
+        let t = widgets::current_tokens(ui);
+        ui.label(
+            egui::RichText::new("备份文件")
+                .size(FONT_LABEL)
+                .color(t.text_secondary),
         );
-        ui.label("UID 覆盖");
-        ui.add(
-            egui::TextEdit::singleline(&mut state.uid_override)
-                .hint_text("可选，16 位 hex")
-                .desired_width(140.0),
+        widgets::text_input_sized(ui, &mut state.backup_path, "/path/to/backup.bin", 320.0);
+        ui.label(
+            egui::RichText::new("UID 覆盖")
+                .size(FONT_LABEL)
+                .color(t.text_secondary),
         );
+        widgets::text_input_sized(ui, &mut state.uid_override, "可选，16 位 hex", 140.0);
+        match state.parse_uid() {
+            Ok(_) => caption(ui, "UID 覆盖仅用于结构/提取；留空则从备份中读取。"),
+            Err(error) => {
+                ui.label(
+                    egui::RichText::new(error)
+                        .size(FONT_CAPTION)
+                        .color(t.danger),
+                );
+            }
+        }
     });
-    ui.add_space(8.0);
+    ui.add_space(12.0);
 
     // 1. 结构查看。
-    widgets::card_icon(
+    collapsible_card(
         ui,
-        "offline-structure",
+        "structure",
         IconKind::Search,
         "结构查看",
+        false,
+        true,
         |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("读取结构").clicked() {
+            ui.horizontal_wrapped(|ui| {
+                if widgets::button_secondary(ui, "读取结构").clicked() {
                     if let Err(error) = state.load_structure() {
                         state.status = error;
                     }
                 }
-                ui.label(egui::RichText::new("只读，无需 PIN。").weak());
+                caption(ui, "只读，无需 PIN。");
             });
+            ui.add_space(8.0);
             match &state.structure {
                 Some(structure) => {
-                    widgets::kv_grid(ui, "offline-structure-grid", &structure.rows());
-                    let t = widgets::current_tokens(ui);
+                    kv_rows(ui, "offline-structure-grid", &structure.rows());
+                    ui.add_space(4.0);
                     for warning in &structure.warnings {
-                        ui.horizontal(|ui| {
-                            crate::icons::icon(ui, IconKind::Warning, 14.0, t.warning);
-                            ui.colored_label(t.warning, warning);
-                        });
+                        warning_line(ui, warning);
                     }
                 }
                 None => {
@@ -584,99 +756,128 @@ pub fn ui(state: &mut OfflineWorkspace, ui: &mut egui::Ui) {
         },
     );
 
-    ui.add_space(8.0);
+    ui.add_space(12.0);
 
-    // 2. PIN 校验与提取（只显示元数据）。
-    widgets::card_icon(
+    // 2. PIN 校验与提取（需要 PIN，按危险操作处理；只显示元数据）。
+    collapsible_card(
         ui,
-        "offline-extract",
+        "extract",
         IconKind::Lock,
         "PIN 校验与提取",
+        true,
+        true,
         |ui| {
-            super::secret_field(ui, "PIN", &mut state.pin, "备份对应设备的 PIN");
-            ui.horizontal(|ui| {
-                if ui.button("提取凭据元数据").clicked() {
+            secret_row(ui, "PIN", &mut state.pin, "备份对应设备的 PIN");
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if widgets::button_secondary(ui, "提取凭据元数据").clicked() {
                     if let Err(error) = state.extract() {
                         state.status = error;
                     }
                 }
-                ui.label(
-                    egui::RichText::new("只显示元数据；secret/私钥不会进入界面或日志。").weak(),
-                );
+                caption(ui, "只显示元数据；secret/私钥不会进入界面或日志。");
             });
+            ui.add_space(8.0);
             if let Some(extracted) = &state.extracted {
-                ui.add_space(4.0);
                 widgets::badge_dot(
                     ui,
                     &format!("resident：{} 个", extracted.resident.len()),
                     BadgeTone::Info,
                 );
                 for row in &extracted.resident {
-                    ui.label(format!("  {row}"));
+                    meta_line(ui, row, true);
                 }
+                ui.add_space(4.0);
                 widgets::badge_dot(
                     ui,
                     &format!("OATH：{} 个", extracted.oath.len()),
                     BadgeTone::Neutral,
                 );
                 for row in &extracted.oath {
-                    ui.label(format!("  {row}"));
+                    meta_line(ui, row, true);
                 }
-                let t = widgets::current_tokens(ui);
+                ui.add_space(4.0);
                 for warning in &extracted.warnings {
-                    ui.horizontal(|ui| {
-                        crate::icons::icon(ui, IconKind::Warning, 14.0, t.warning);
-                        ui.colored_label(t.warning, warning);
-                    });
+                    warning_line(ui, warning);
                 }
             }
         },
     );
 
-    ui.add_space(8.0);
+    ui.add_space(12.0);
 
-    // 3. 跨设备迁移（离线，不写回设备）。
-    widgets::card_icon(
+    // 3. 跨设备迁移（离线，不写回设备；敏感输出用危险子卡）。
+    collapsible_card(
         ui,
-        "offline-migrate",
+        "migrate",
         IconKind::Export,
         "跨设备迁移（离线）",
+        false,
+        true,
         |ui| {
-            ui.horizontal(|ui| {
-                ui.label("源 JSON");
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.source_json_path)
-                        .hint_text("picokey-flash-extract/1")
-                        .desired_width(260.0),
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new("源 JSON")
+                        .size(FONT_LABEL)
+                        .color(t.text_secondary),
                 );
-                ui.label("目标备份");
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.target_backup_path)
-                        .hint_text("/path/to/target.bin")
-                        .desired_width(240.0),
+                widgets::text_input_sized(
+                    ui,
+                    &mut state.source_json_path,
+                    "picokey-flash-extract/1",
+                    260.0,
+                );
+                ui.label(
+                    egui::RichText::new("目标备份")
+                        .size(FONT_LABEL)
+                        .color(t.text_secondary),
+                );
+                widgets::text_input_sized(
+                    ui,
+                    &mut state.target_backup_path,
+                    "/path/to/target.bin",
+                    240.0,
                 );
             });
-            widgets::danger_card(
-                ui,
-                "offline-migrate-warning",
-                "敏感输出：不会写回设备",
-                |ui| {
-                    ui.label(
+            ui.add_space(8.0);
+            egui::Frame::new()
+                .fill(t.danger_bg)
+                .stroke(egui::Stroke::new(1.0, t.danger_border))
+                .corner_radius(egui::CornerRadius::same(RADIUS_CARD))
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        crate::icons::icon(ui, IconKind::WarningCircle, 14.0, t.danger);
+                        ui.label(
+                            egui::RichText::new("敏感输出：不会写回设备")
+                                .size(FONT_BODY)
+                                .strong()
+                                .color(t.danger),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    caption(
+                        ui,
                         "迁移会写出包含凭据的 patched.bin / patched.uf2（权限 0600）；\
-                     请妥善保管输出文件，不要上传或分享。",
+                         请妥善保管输出文件，不要上传或分享。",
                     );
-                },
-            );
-            ui.horizontal(|ui| {
-                super::secret_field(ui, "目标 PIN", &mut state.target_pin, "目标设备 PIN");
-                super::secret_field(ui, "OATH access code", &mut state.oath_access_code, "可选");
-                ui.label("输出目录");
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.migration_output_dir)
-                        .hint_text("默认=目标备份目录")
-                        .desired_width(200.0),
+                });
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                secret_row(ui, "目标 PIN", &mut state.target_pin, "目标设备 PIN");
+                secret_row(ui, "OATH access code", &mut state.oath_access_code, "可选");
+                ui.label(
+                    egui::RichText::new("输出目录")
+                        .size(FONT_LABEL)
+                        .color(t.text_secondary),
                 );
-                if ui.button("生成 patched 备份").clicked() {
+                widgets::text_input_sized(
+                    ui,
+                    &mut state.migration_output_dir,
+                    "默认=目标备份目录",
+                    200.0,
+                );
+                if widgets::button_primary(ui, "生成 patched 备份").clicked() {
                     if let Err(error) = state.migrate() {
                         state.status = error;
                     }
@@ -685,68 +886,120 @@ pub fn ui(state: &mut OfflineWorkspace, ui: &mut egui::Ui) {
         },
     );
 
-    ui.add_space(8.0);
+    ui.add_space(12.0);
 
     // 4. PIN 审计：危险操作，统一用危险区样式。
-    widgets::danger_card(
+    collapsible_card(
         ui,
-        "offline-audit",
+        "audit",
+        IconKind::WarningCircle,
         "PIN 审计（仅限自有备份）",
+        true,
+        true,
         |ui| {
-            ui.label(ConfirmKind::OfflineAudit.warning());
+            warning_line(ui, ConfirmKind::OfflineAudit.warning());
             if state.progress.is_some() {
                 widgets::badge_dot(ui, "审计进行中", BadgeTone::Warning);
             } else if state.audit.is_some() {
                 widgets::badge_dot(ui, "审计完成", BadgeTone::Success);
             }
-            ui.horizontal(|ui| {
-                ui.label("起点");
-                ui.add(egui::TextEdit::singleline(&mut state.audit_start).desired_width(110.0));
-                ui.label("终点");
-                ui.add(egui::TextEdit::singleline(&mut state.audit_end).desired_width(110.0));
-                ui.label("线程");
-                ui.add(egui::DragValue::new(&mut state.audit_threads).range(1..=256));
-                if ui
-                    .add_enabled(!state.is_busy(), egui::Button::new("开始审计…"))
-                    .clicked()
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new("起点")
+                        .size(FONT_LABEL)
+                        .color(t.text_secondary),
+                );
+                widgets::text_input_sized(ui, &mut state.audit_start, "0", 110.0);
+                ui.label(
+                    egui::RichText::new("终点")
+                        .size(FONT_LABEL)
+                        .color(t.text_secondary),
+                );
+                widgets::text_input_sized(ui, &mut state.audit_end, "最大", 110.0);
+                ui.label(
+                    egui::RichText::new("线程")
+                        .size(FONT_LABEL)
+                        .color(t.text_secondary),
+                );
+                ui.add_sized(
+                    [64.0, crate::theme::CONTROL_HEIGHT_INPUT],
+                    egui::DragValue::new(&mut state.audit_threads).range(1..=256),
+                );
+                if widgets::button_primary_enabled(ui, "开始审计…", !state.is_busy()).clicked()
                 {
                     state.request_audit();
                 }
                 if state.is_busy() {
-                    ui.spinner();
+                    ui.add(egui::Spinner::new().size(16.0));
                 }
             });
+            if let Err(error) = state.audit_options() {
+                ui.label(
+                    egui::RichText::new(error)
+                        .size(FONT_CAPTION)
+                        .color(t.danger),
+                );
+            }
             if let Some(progress) = &state.progress {
+                ui.add_space(8.0);
                 widgets::progress_bar(ui, progress);
             }
             if let Some(display) = state.audit_found_display() {
-                ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
                     widgets::badge_dot(ui, "已找到候选", BadgeTone::Warning);
-                    ui.label("候选 PIN：");
-                    ui.label(egui::RichText::new(display.as_str()).monospace());
-                    if ui
-                        .button(if state.audit_visible {
-                            "隐藏"
-                        } else {
-                            "显示"
-                        })
-                        .clicked()
-                    {
+                    ui.label(
+                        egui::RichText::new("候选 PIN：")
+                            .size(FONT_BODY)
+                            .color(t.text_primary),
+                    );
+                    ui.label(
+                        egui::RichText::new(display.as_str())
+                            .monospace()
+                            .size(FONT_MONO)
+                            .color(t.text_primary),
+                    );
+                    let toggle = if state.audit_visible {
+                        "隐藏"
+                    } else {
+                        "显示"
+                    };
+                    if widgets::button_small(ui, toggle).clicked() {
                         state.audit_visible = !state.audit_visible;
                     }
                 });
             } else if let Some(audit) = &state.audit {
-                ui.label(format!(
-                    "未找到候选 PIN（尝试 {} 次，用时 {} ms）",
-                    audit.tried, audit.elapsed_ms
-                ));
+                meta_line(
+                    ui,
+                    &format!(
+                        "未找到候选 PIN（尝试 {} 次，用时 {} ms）",
+                        audit.tried, audit.elapsed_ms
+                    ),
+                    false,
+                );
             }
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new("退出码")
+                        .size(FONT_CAPTION)
+                        .color(t.text_tertiary),
+                );
+                widgets::badge(ui, "0 找到", BadgeTone::Success);
+                widgets::badge(ui, "1 错误", BadgeTone::Danger);
+                widgets::badge(ui, "2 未找到", BadgeTone::Warning);
+                widgets::badge(ui, "130 中断", BadgeTone::Neutral);
+            });
         },
     );
 
     if !state.status.is_empty() {
-        ui.add_space(6.0);
-        ui.label(&state.status);
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            widgets::badge_dot(ui, "状态", BadgeTone::Neutral);
+            ui.label(egui::RichText::new(&state.status).size(FONT_BODY));
+        });
     }
 
     if let Some(confirmed) = super::confirm_modal(ui.ctx(), &mut state.confirm) {

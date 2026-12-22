@@ -555,27 +555,31 @@ fn copy_target_for_key(key: &str) -> Option<CopyTarget> {
     }
 }
 
-/// 摘要卡中的一个紧凑条目：键（次要色小字）+ 值（强调正文）。
-fn summary_chip(ui: &mut egui::Ui, key: &str, value: &str) {
+/// 摘要卡中的一个紧凑条目（规格 9.2）：键 11 三级文字 + 4 + 值 13/600 主文字。
+fn summary_chip(ui: &mut egui::Ui, key: &str, value: &str) -> egui::Response {
     let tokens = widgets::current_tokens(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = SPACING_XS;
         ui.label(
             RichText::new(key)
                 .size(FONT_CAPTION)
-                .color(tokens.text_secondary),
+                .color(tokens.text_tertiary),
         );
         ui.label(
             RichText::new(value)
                 .size(FONT_BODY)
                 .strong()
-                .color(tokens.text),
+                .color(tokens.text_primary),
         );
-    });
+    })
+    .response
 }
 
 /// 首屏关键摘要卡：不滚动即可看到 picokey info 的核心信息。
+///
+/// AAGUID 在摘要中截断为前 8 字符 + `…`，hover 时用 tooltip 显示完整值。
 fn summary_card(state: &DeviceInfoState, ui: &mut egui::Ui) {
+    let full_aaguid = state.info.as_ref().map(AuthenticatorInfo::aaguid_hex);
     widgets::card_icon(
         ui,
         "device-info-summary",
@@ -583,9 +587,14 @@ fn summary_card(state: &DeviceInfoState, ui: &mut egui::Ui) {
         "关键摘要",
         |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(SPACING_MD, SPACING_XS);
+                ui.spacing_mut().item_spacing = egui::vec2(SPACING_MD, SPACING_SM);
                 for (key, value) in state.summary_rows() {
-                    summary_chip(ui, &key, &value);
+                    let response = summary_chip(ui, &key, &value);
+                    if key == AAGUID_KEY {
+                        if let Some(full) = &full_aaguid {
+                            let _ = widgets::with_tooltip(response, full);
+                        }
+                    }
                 }
             });
         },
@@ -635,7 +644,7 @@ fn section_body(state: &mut DeviceInfoState, ui: &mut egui::Ui, section: &InfoSe
     }
 }
 
-/// 一个分区卡片：矢量图标标题 + 收起/展开 + 条目数徽章 + 内容。
+/// 一个分区卡片：矢量图标标题 + 收起/展开幽灵按钮 + 条目数徽章 + 内容。
 fn section_card(state: &mut DeviceInfoState, ui: &mut egui::Ui, section: &InfoSection) {
     let open = !state.is_collapsed(section.id);
     let mut toggle = false;
@@ -646,12 +655,12 @@ fn section_card(state: &mut DeviceInfoState, ui: &mut egui::Ui, section: &InfoSe
         section.title,
         |ui| {
             ui.horizontal(|ui| {
-                let label = if open { "▾ 收起" } else { "▸ 展开" };
-                if ui.small_button(label).clicked() {
+                let label = if open { "收起" } else { "展开" };
+                if widgets::button_ghost(ui, label).clicked() {
                     toggle = true;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    widgets::badge_dot(
+                    widgets::badge(
                         ui,
                         &format!("{} 项", section.rows.len()),
                         BadgeTone::Neutral,
@@ -686,22 +695,16 @@ pub fn ui(state: &mut DeviceInfoState, device: &mut dyn Device, ui: &mut egui::U
     let aaguid = state.copy_text(CopyTarget::Aaguid);
 
     widgets::toolbar(ui, |ui| {
-        if ui.button("刷新").clicked() {
+        if widgets::button_secondary(ui, "刷新").clicked() {
             state.load(device);
         }
-        if ui
-            .add_enabled(vid_pid.is_some(), egui::Button::new("复制 VID:PID"))
-            .clicked()
-        {
+        if widgets::button_secondary_enabled(ui, "复制 VID:PID", vid_pid.is_some()).clicked() {
             if let Some(text) = vid_pid.clone() {
                 ui.ctx().copy_text(text);
                 state.copied = Some(CopyTarget::VidPid);
             }
         }
-        if ui
-            .add_enabled(aaguid.is_some(), egui::Button::new("复制 AAGUID"))
-            .clicked()
-        {
+        if widgets::button_secondary_enabled(ui, "复制 AAGUID", aaguid.is_some()).clicked() {
             if let Some(text) = aaguid.clone() {
                 ui.ctx().copy_text(text);
                 state.copied = Some(CopyTarget::Aaguid);
@@ -710,10 +713,11 @@ pub fn ui(state: &mut DeviceInfoState, device: &mut dyn Device, ui: &mut egui::U
         let (label, tone) = state.badge();
         widgets::badge(ui, label, tone);
         if let Some(copied) = state.copied {
+            let tokens = widgets::current_tokens(ui);
             ui.label(
                 RichText::new(format!("已复制 {}", copied.label()))
                     .size(FONT_CAPTION)
-                    .weak(),
+                    .color(tokens.text_tertiary),
             );
         }
     });
@@ -721,19 +725,32 @@ pub fn ui(state: &mut DeviceInfoState, device: &mut dyn Device, ui: &mut egui::U
     if !state.status.is_empty() {
         ui.add_space(SPACING_SM);
         let tokens = widgets::current_tokens(ui);
-        let color = if state.info.is_some() {
-            tokens.text_secondary
-        } else {
+        let color = if state.status.contains("失败") {
             tokens.warning
+        } else {
+            tokens.text_secondary
         };
         ui.label(RichText::new(&state.status).size(FONT_CAPTION).color(color));
     }
 
-    ui.add_space(SPACING_SM);
+    ui.add_space(SPACING_MD);
     let sections = state.sections();
-    for section in &sections {
-        section_card(state, ui, section);
-        ui.add_space(SPACING_SM);
+    // 规格 T-E1：六组折叠卡在宽内容区（≥1000）排成两列。
+    if ui.available_width() >= 1000.0 {
+        ui.columns(2, |columns| {
+            let split = sections.len().div_ceil(2);
+            for (column, chunk) in columns.iter_mut().zip(sections.chunks(split)) {
+                for section in chunk {
+                    section_card(state, column, section);
+                    column.add_space(SPACING_MD);
+                }
+            }
+        });
+    } else {
+        for section in &sections {
+            section_card(state, ui, section);
+            ui.add_space(SPACING_MD);
+        }
     }
 }
 

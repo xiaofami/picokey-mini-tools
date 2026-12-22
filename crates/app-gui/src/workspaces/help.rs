@@ -75,39 +75,80 @@ pub fn build_info() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// 渲染帮助页。
+/// 渲染帮助页（规格 9.10）：关于卡、分组卡、安全说明卡。
 pub fn ui(ui: &mut egui::Ui) {
+    use crate::theme::{FONT_BODY, FONT_CAPTION};
+
+    let t = widgets::current_tokens(ui);
+
+    // 关于卡：产品名 + 版本/平台/构建/界面技术栈。
     widgets::card_icon(ui, "help-about", IconKind::Help, "PicoKey GUI", |ui| {
         let rows: Vec<(String, String)> = build_info()
             .into_iter()
             .map(|(key, value)| (key.to_owned(), value))
             .collect();
         widgets::kv_grid(ui, "help-build-info", &rows);
-        ui.label(egui::RichText::new("原生 Rust 桌面管理工具（不依赖 Python 运行时）").weak());
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new("原生 Rust 桌面管理工具（不依赖 Python 运行时）")
+                .size(FONT_CAPTION)
+                .color(t.text_tertiary),
+        );
     });
 
+    // 分组卡：快捷键 / 工作区说明等。
     for section in sections() {
-        ui.add_space(8.0);
+        ui.add_space(12.0);
         widgets::card_icon(ui, section.title, section.icon, section.title, |ui| {
             egui::Grid::new(format!("help-{}", section.title))
                 .num_columns(2)
                 .striped(true)
+                .spacing([24.0, 8.0])
                 .show(ui, |ui| {
                     for (key, value) in &section.items {
-                        ui.label(egui::RichText::new(*key).strong());
-                        ui.label(*value);
+                        ui.label(
+                            egui::RichText::new(*key)
+                                .size(FONT_BODY)
+                                .strong()
+                                .color(t.text_primary),
+                        );
+                        ui.label(
+                            egui::RichText::new(*value)
+                                .size(FONT_BODY)
+                                .color(t.text_secondary),
+                        );
                         ui.end_row();
                     }
                 });
         });
     }
 
-    ui.add_space(8.0);
+    // 安全说明卡：项目符号行 13，行距 8。
+    ui.add_space(12.0);
     widgets::card_icon(ui, "help-security", IconKind::Shield, "安全说明", |ui| {
-        for note in security_notes() {
-            ui.label(format!("• {note}"));
+        for (index, note) in security_notes().iter().enumerate() {
+            if index > 0 {
+                ui.add_space(8.0);
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new("•")
+                        .size(FONT_BODY)
+                        .color(t.text_tertiary),
+                );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(*note)
+                            .size(FONT_BODY)
+                            .color(t.text_primary),
+                    )
+                    .wrap(),
+                );
+            });
         }
     });
+
+    ui.add_space(24.0);
 }
 
 #[cfg(test)]

@@ -14,7 +14,10 @@ use core_phy::{
 
 use crate::icons::IconKind;
 use crate::state::{ConfirmGate, ConfirmKind, Confirmed};
-use crate::theme::{SPACING_LG, SPACING_MD, SPACING_SM};
+use crate::theme::{
+    CONTROL_HEIGHT_TABLE_HEADER, CONTROL_HEIGHT_TABLE_ROW, FONT_BODY, FONT_CAPTION, FONT_LABEL,
+    FONT_MONO, RADIUS_CARD, SPACING_MD, SPACING_SM, SPACING_XS,
+};
 use crate::widgets;
 
 /// 下拉框中表示“保持设备原值”的选项。
@@ -240,113 +243,283 @@ impl PhyWorkspace {
 // ---------------------------------------------------------------------------
 
 pub fn ui(state: &mut PhyWorkspace, backend: &mut dyn PhyBackend, ui: &mut egui::Ui) {
-    widgets::toolbar(ui, |ui| {
-        let t = widgets::current_tokens(ui);
-        crate::icons::icon(ui, IconKind::Refresh, 16.0, t.text_secondary);
-        if ui.button("读取 EF_PHY").clicked() {
-            if let Err(error) = state.read(backend) {
-                state.status = error;
-            }
-        }
-        ui.label(egui::RichText::new("写入前请确认设备处于 rescue/可写模式。").weak());
-    });
+    let t = widgets::current_tokens(ui);
 
+    // 工具条：读取 EF_PHY。
+    widgets::toolbar_with_hint(
+        ui,
+        "写入前请确认设备处于 rescue/可写模式。",
+        |ui| {
+            crate::icons::icon(ui, IconKind::Refresh, 16.0, t.text_secondary);
+            if widgets::button_secondary(ui, "读取 EF_PHY").clicked() {
+                if let Err(error) = state.read(backend) {
+                    state.status = error;
+                }
+            }
+        },
+    );
+
+    // 字段卡：TLV 字段表（字段 / 值 hex mono / 说明）。
     if let Some(description) = &state.description {
         ui.add_space(SPACING_MD);
         widgets::card_icon(ui, "phy-fields", IconKind::Led, "EF_PHY 字段", |ui| {
-            egui::Grid::new("phy-fields-grid")
-                .num_columns(3)
-                .striped(true)
-                .spacing([SPACING_LG, SPACING_SM])
-                .show(ui, |ui| {
-                    for header in ["字段", "值 (hex)", "说明"] {
-                        ui.label(egui::RichText::new(header).strong());
-                    }
-                    ui.end_row();
-                    for field in &description.fields {
-                        ui.label(field.name);
-                        ui.label(hex::encode(&field.value));
-                        ui.label(field.detail.as_deref().unwrap_or("-"));
-                        ui.end_row();
-                    }
-                });
+            field_table(ui, description);
         });
     }
 
+    // 修改字段卡：数值行 / 下拉行 / 动作行。
     ui.add_space(SPACING_MD);
     widgets::card_icon(ui, "phy-edit", IconKind::Led, "修改字段", |ui| {
+        let mut errors = Vec::new();
         ui.horizontal_wrapped(|ui| {
-            ui.label("LED 亮度");
-            ui.add(egui::TextEdit::singleline(&mut state.brightness).desired_width(48.0));
-            ui.label("LED GPIO");
-            ui.add(egui::TextEdit::singleline(&mut state.led_gpio).desired_width(48.0));
-            ui.label("按键超时");
-            ui.add(egui::TextEdit::singleline(&mut state.button_timeout).desired_width(48.0));
+            errors.extend(numeric_field(ui, "LED 亮度", &mut state.brightness));
+            errors.extend(numeric_field(ui, "LED GPIO", &mut state.led_gpio));
+            errors.extend(numeric_field(ui, "按键超时", &mut state.button_timeout));
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label("LED 驱动");
-            egui::ComboBox::from_id_salt("phy-led-driver")
-                .selected_text(driver_label(state.led_driver))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut state.led_driver, None, KEEP_LABEL);
-                    for driver in LedDriver::ALL {
-                        ui.selectable_value(&mut state.led_driver, Some(driver), driver.name());
-                    }
-                });
-            ui.label("色彩顺序");
-            egui::ComboBox::from_id_salt("phy-led-order")
-                .selected_text(order_label(state.led_order))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut state.led_order, None, KEEP_LABEL);
-                    for order in ColorOrder::ALL {
-                        ui.selectable_value(&mut state.led_order, Some(order), order.name());
-                    }
-                });
+            field_label(ui, "LED 驱动");
+            let driver = driver_label(state.led_driver);
+            widgets::combo(ui, "phy-led-driver", &driver, 140.0, |ui| {
+                ui.selectable_value(&mut state.led_driver, None, KEEP_LABEL);
+                for driver in LedDriver::ALL {
+                    ui.selectable_value(&mut state.led_driver, Some(driver), driver.name());
+                }
+            });
+            field_label(ui, "色彩顺序");
+            let order = order_label(state.led_order);
+            widgets::combo(ui, "phy-led-order", &order, 120.0, |ui| {
+                ui.selectable_value(&mut state.led_order, None, KEEP_LABEL);
+                for order in ColorOrder::ALL {
+                    ui.selectable_value(&mut state.led_order, Some(order), order.name());
+                }
+            });
         });
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut state.dry_run, "仅预览（dry-run）");
-            ui.checkbox(&mut state.reboot_after, "写入后重启");
-            if ui.button("应用修改").clicked() {
+            inline_checkbox(ui, "仅预览（dry-run）", &mut state.dry_run);
+            inline_checkbox(ui, "写入后重启", &mut state.reboot_after);
+            if widgets::button_primary(ui, "应用修改").clicked() {
                 if let Err(error) = state.apply(backend) {
                     state.status = error;
                 }
             }
-            if ui.button("应用 RP2040-Zero 预设").clicked() {
+            if widgets::button_secondary(ui, "应用 RP2040-Zero 预设").clicked() {
                 if let Err(error) = state.preset_zero(backend) {
                     state.status = error;
                 }
             }
         });
-        ui.label(
-            egui::RichText::new(
-                "下拉选择“不修改”表示保持设备原值；色彩顺序只在设置 LED 驱动时生效。",
-            )
-            .weak(),
+        if let Some(error) = errors.first() {
+            ui.colored_label(t.danger, egui::RichText::new(error).size(FONT_CAPTION));
+        }
+        ui.add_space(SPACING_XS);
+        caption(
+            ui,
+            "下拉选择“不修改”表示保持设备原值；色彩顺序只在设置 LED 驱动时生效。",
         );
+        caption(ui, "空字段不会写入设备；数值必须是 0-255 的整数。");
     });
 
+    // 设备控制卡：重启 / BOOTSEL（强确认）。
     ui.add_space(SPACING_MD);
     widgets::card_icon(ui, "phy-control", IconKind::Device, "设备控制", |ui| {
         ui.horizontal_wrapped(|ui| {
-            if ui.button("重启设备").clicked() {
+            if widgets::button_secondary(ui, "重启设备").clicked() {
                 if let Err(error) = state.reboot(backend) {
                     state.status = error;
                 }
             }
-            if ui.button("进入 BOOTSEL…").clicked() {
+            if widgets::button_danger_soft(ui, "进入 BOOTSEL…").clicked() {
                 state.request_bootsel();
             }
         });
+        ui.add_space(SPACING_XS);
+        caption(ui, "BOOTSEL 需要强确认；进入后设备会以 RPI-RP2 盘符出现。");
     });
 
+    // 状态行。
     if !state.status.is_empty() {
         ui.add_space(SPACING_SM);
-        ui.label(&state.status);
+        ui.label(
+            egui::RichText::new(&state.status)
+                .size(FONT_BODY)
+                .color(t.text_secondary),
+        );
     }
 
+    // 强确认模态（BOOTSEL）。
     if let Some(confirmed) = super::confirm_modal(ui.ctx(), &mut state.confirm) {
         state.handle_confirmed(backend, confirmed);
     }
+}
+
+/// EF_PHY 字段表（规格 9.6）：3 列（字段 140 / 值 hex flex mono / 说明 flex），
+/// 表头 32、行 30、斑马纹；列宽与行底色复用 v2 表格辅助函数。
+fn field_table(ui: &mut egui::Ui, description: &PhyDescription) {
+    let t = widgets::current_tokens(ui);
+    let columns = [
+        widgets::TableColumn::fixed("字段", 140.0),
+        widgets::TableColumn::new("值 (hex)"),
+        widgets::TableColumn::new("说明"),
+    ];
+    let width = ui.available_width();
+    let widths = widgets::table_column_widths(&columns, width);
+
+    let (header, _) = ui.allocate_exact_size(
+        egui::vec2(width, CONTROL_HEIGHT_TABLE_HEADER),
+        egui::Sense::hover(),
+    );
+    ui.painter().rect_filled(
+        header,
+        egui::CornerRadius {
+            nw: RADIUS_CARD,
+            ne: RADIUS_CARD,
+            sw: 0,
+            se: 0,
+        },
+        t.surface_1,
+    );
+    ui.painter().hline(
+        header.x_range(),
+        header.bottom(),
+        egui::Stroke::new(1.0, t.border_subtle),
+    );
+    let mut x = header.left();
+    for (column, column_width) in columns.iter().zip(&widths) {
+        let cell = egui::Rect::from_min_size(
+            egui::pos2(x, header.top()),
+            egui::vec2(*column_width, header.height()),
+        );
+        paint_cell(
+            ui,
+            cell,
+            column.title,
+            egui::FontId::proportional(FONT_CAPTION),
+            t.text_secondary,
+        );
+        x += column_width;
+    }
+
+    for (index, field) in description.fields.iter().enumerate() {
+        let (row, response) = ui.allocate_exact_size(
+            egui::vec2(width, CONTROL_HEIGHT_TABLE_ROW),
+            egui::Sense::hover(),
+        );
+        let fill = widgets::table_row_fill(t, index, response.hovered(), false);
+        if fill != egui::Color32::TRANSPARENT {
+            ui.painter().rect_filled(row, 0, fill);
+        }
+        let value = hex::encode_upper(&field.value);
+        let detail = field.detail.as_deref().unwrap_or("-");
+        let cells = [
+            (
+                field.name,
+                egui::FontId::proportional(FONT_BODY),
+                t.text_primary,
+            ),
+            (
+                value.as_str(),
+                egui::FontId::monospace(FONT_MONO),
+                t.text_primary,
+            ),
+            (
+                detail,
+                egui::FontId::proportional(FONT_BODY),
+                t.text_secondary,
+            ),
+        ];
+        let mut x = row.left();
+        for ((text, font, color), column_width) in cells.into_iter().zip(&widths) {
+            let cell = egui::Rect::from_min_size(
+                egui::pos2(x, row.top()),
+                egui::vec2(*column_width, row.height()),
+            );
+            paint_cell(ui, cell, text, font, color);
+            x += column_width;
+        }
+    }
+
+    let total = egui::Rect::from_min_size(
+        header.min,
+        egui::vec2(
+            width,
+            CONTROL_HEIGHT_TABLE_HEADER
+                + description.fields.len() as f32 * CONTROL_HEIGHT_TABLE_ROW,
+        ),
+    );
+    ui.painter().rect_stroke(
+        total,
+        egui::CornerRadius::same(RADIUS_CARD),
+        egui::Stroke::new(1.0, t.border_subtle),
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// 表格单元格：左内边距 12、垂直居中、超出裁剪。
+fn paint_cell(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    text: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+) {
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    ui.painter()
+        .with_clip_rect(rect.shrink2(egui::vec2(SPACING_MD, 0.0)))
+        .galley(
+            egui::pos2(
+                rect.left() + SPACING_MD,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            color,
+        );
+}
+
+/// 数值输入（宽 48）：非法时描边标红并返回中文错误。
+fn numeric_field(ui: &mut egui::Ui, label: &str, value: &mut String) -> Option<String> {
+    let t = widgets::current_tokens(ui);
+    field_label(ui, label);
+    let error = parse_u8(value, label).err();
+    ui.scope(|ui| {
+        if error.is_some() {
+            ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.0, t.danger);
+            ui.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::new(1.0, t.danger);
+            ui.visuals_mut().widgets.active.bg_stroke = egui::Stroke::new(1.0, t.danger);
+        }
+        widgets::text_input_sized(ui, value, "0-255", 48.0);
+    });
+    error
+}
+
+/// 行内复选框：限制宽度，避免 v2 复选框占满整行把后续按钮挤到下一行。
+fn inline_checkbox(ui: &mut egui::Ui, label: &str, checked: &mut bool) -> egui::Response {
+    let width = label.chars().count() as f32 * 14.0 + 24.0;
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, widgets::SMALL_BUTTON_HEIGHT),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| widgets::checkbox(ui, label, checked),
+    )
+    .inner
+}
+
+/// 次要说明文字（11.5，text-tertiary）。
+fn caption(ui: &mut egui::Ui, text: &str) {
+    let t = widgets::current_tokens(ui);
+    ui.label(
+        egui::RichText::new(text)
+            .size(FONT_CAPTION)
+            .color(t.text_tertiary),
+    );
+}
+
+/// 表单字段标签（12.5，text-secondary）。
+fn field_label(ui: &mut egui::Ui, text: &str) {
+    let t = widgets::current_tokens(ui);
+    ui.label(
+        egui::RichText::new(text)
+            .size(FONT_LABEL)
+            .color(t.text_secondary),
+    );
 }
 
 #[cfg(test)]
@@ -445,6 +618,15 @@ mod tests {
         let updates = ws.updates().unwrap();
         assert!(updates.led_driver.is_none());
         assert!(updates.led_order.is_none());
+    }
+
+    #[test]
+    fn numeric_fields_use_chinese_range_error() {
+        assert_eq!(parse_u8("", "亮度").unwrap(), None);
+        assert_eq!(parse_u8(" 15 ", "亮度").unwrap(), Some(15));
+        let error = parse_u8("256", "亮度").unwrap_err();
+        assert!(error.contains("亮度"), "错误应指明字段：{error}");
+        assert!(error.contains("0-255"), "错误应给出范围：{error}");
     }
 
     #[test]

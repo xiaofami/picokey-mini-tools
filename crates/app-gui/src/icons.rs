@@ -3,12 +3,24 @@
 //! 全部图标用 egui [`Painter`] 的基本图元绘制：纯 Rust、无新依赖、随尺寸缩放，
 //! 颜色由调用方传入（选中态用强调色、普通态用次要文字色）。
 //!
-//! 每个图标都在 24×24 的逻辑网格上设计，再按目标矩形等比映射；
-//! 线宽固定约 1.8（逻辑像素），端点与拐角用实心小圆补成圆头。
+//! 每个图标都在 24×24 的逻辑网格上设计（安全区 2..22），再按目标矩形等比映射；
+//! 线宽按目标尺寸分档（14→1.0、16→1.25、20→1.5、24→1.75，更大尺寸按比例），
+//! 端点与拐角用实心小圆补成圆头，保证 16/20/24 三种尺寸视觉重量一致。
 
 use egui::{
     Color32, CornerRadius, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui,
 };
+
+/// 常用图标尺寸（逻辑像素），对应设计规格第 4 节。
+pub const ICON_NAV: f32 = 16.0;
+/// 行内图标（表格、按钮内）。
+pub const ICON_INLINE: f32 = 14.0;
+/// 页面标题、指标卡图标。
+pub const ICON_TITLE: f32 = 20.0;
+/// 图标按钮内图标。
+pub const ICON_BUTTON: f32 = 14.0;
+/// 空状态图标。
+pub const ICON_EMPTY: f32 = 32.0;
 
 /// 图标种类。顺序稳定，[`IconKind::all`] 按此顺序返回全部图标。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -39,10 +51,22 @@ pub enum IconKind {
     Search,
     Trash,
     Plus,
+    ChevronUp,
+    ChevronLeft,
+    Settings,
+    Info,
+    Eye,
+    EyeOff,
+    Filter,
+    Sort,
+    Upload,
+    Download,
+    CheckCircle,
+    WarningCircle,
 }
 
 /// 全部图标（与 [`IconKind`] 变体一一对应）。
-static ALL_ICONS: [IconKind; 26] = [
+static ALL_ICONS: [IconKind; 38] = [
     IconKind::Dashboard,
     IconKind::Device,
     IconKind::Shield,
@@ -69,6 +93,18 @@ static ALL_ICONS: [IconKind; 26] = [
     IconKind::Search,
     IconKind::Trash,
     IconKind::Plus,
+    IconKind::ChevronUp,
+    IconKind::ChevronLeft,
+    IconKind::Settings,
+    IconKind::Info,
+    IconKind::Eye,
+    IconKind::EyeOff,
+    IconKind::Filter,
+    IconKind::Sort,
+    IconKind::Upload,
+    IconKind::Download,
+    IconKind::CheckCircle,
+    IconKind::WarningCircle,
 ];
 
 impl IconKind {
@@ -106,14 +142,35 @@ impl IconKind {
             Self::Search => "搜索",
             Self::Trash => "删除",
             Self::Plus => "新建",
+            Self::ChevronUp => "收起",
+            Self::ChevronLeft => "返回",
+            Self::Settings => "设置",
+            Self::Info => "信息",
+            Self::Eye => "显示",
+            Self::EyeOff => "隐藏",
+            Self::Filter => "过滤",
+            Self::Sort => "排序",
+            Self::Upload => "上传",
+            Self::Download => "下载",
+            Self::CheckCircle => "成功",
+            Self::WarningCircle => "错误",
         }
     }
 }
 
 /// 逻辑网格边长。
 const GRID: f32 = 24.0;
-/// 线宽（逻辑像素）：24×24 网格下约 1.8。
-const STROKE_WIDTH: f32 = 1.8;
+/// 24×24 网格下的基准线宽。
+const STROKE_GRID: f32 = 1.75;
+
+/// 按目标尺寸计算线宽（逻辑像素，按 0.25 分档，最小 1.0）。
+///
+/// 基准公式 `1.75 × size / 24` 再就近取 0.25 档：
+/// 14→1.0、16→1.25、20→1.5、24→1.75、32→2.25。
+fn line_width(size: f32) -> f32 {
+    let raw = (STROKE_GRID * size / GRID).max(1.0);
+    (raw * 4.0).round() / 4.0
+}
 
 /// 在给定矩形中绘制图标（不分配 UI 空间），供自定义控件复用。
 pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32) {
@@ -143,12 +200,13 @@ struct Pen<'a> {
 
 impl<'a> Pen<'a> {
     fn new(painter: &'a Painter, rect: Rect, color: Color32) -> Self {
+        let size = rect.width().min(rect.height());
         Self {
             painter,
             rect,
-            scale: rect.width().min(rect.height()) / GRID,
+            scale: size / GRID,
             color,
-            width: STROKE_WIDTH,
+            width: line_width(size),
         }
     }
 
@@ -251,6 +309,24 @@ impl<'a> Pen<'a> {
 }
 
 // ---------------------------------------------------------------------------
+// 复用的图标几何
+// ---------------------------------------------------------------------------
+
+/// 下载/导入：向下箭头入托盘。
+fn draw_download(pen: &Pen<'_>) {
+    pen.line((12.0, 3.0), (12.0, 13.5));
+    pen.polyline(&[(7.5, 9.0), (12.0, 13.5), (16.5, 9.0)]);
+    pen.polyline(&[(4.5, 16.5), (4.5, 20.5), (19.5, 20.5), (19.5, 16.5)]);
+}
+
+/// 上传/导出：向上箭头出托盘。
+fn draw_upload(pen: &Pen<'_>) {
+    pen.line((12.0, 14.0), (12.0, 3.5));
+    pen.polyline(&[(7.5, 8.0), (12.0, 3.5), (16.5, 8.0)]);
+    pen.polyline(&[(4.5, 16.5), (4.5, 20.5), (19.5, 20.5), (19.5, 16.5)]);
+}
+
+// ---------------------------------------------------------------------------
 // 图标图形
 // ---------------------------------------------------------------------------
 
@@ -309,12 +385,7 @@ fn draw(pen: &Pen<'_>, kind: IconKind) {
             pen.line((10.0, 18.0), (14.0, 18.0));
             pen.line((10.8, 20.5), (13.2, 20.5));
         }
-        IconKind::Backup => {
-            // 向下箭头入托盘。
-            pen.line((12.0, 3.0), (12.0, 13.5));
-            pen.polyline(&[(7.5, 9.0), (12.0, 13.5), (16.5, 9.0)]);
-            pen.polyline(&[(4.5, 16.5), (4.5, 20.5), (19.5, 20.5), (19.5, 16.5)]);
-        }
+        IconKind::Backup | IconKind::Download => draw_download(pen),
         IconKind::Offline => {
             // 扳手：开口头（圆弧留缺口）+ 斜手柄。
             pen.arc(15.5, 8.5, 4.5, 30.0, 250.0);
@@ -339,7 +410,6 @@ fn draw(pen: &Pen<'_>, kind: IconKind) {
                 (14.7, 8.7),
                 (14.2, 10.2),
                 (13.0, 11.4),
-                (12.0, 12.2),
                 (12.0, 13.6),
             ]);
             pen.disc(12.0, 16.8, 1.0);
@@ -417,12 +487,7 @@ fn draw(pen: &Pen<'_>, kind: IconKind) {
             pen.line((8.0, 12.5), (16.0, 12.5));
             pen.line((12.0, 12.5), (12.0, 20.5));
         }
-        IconKind::Export => {
-            // 向上箭头出托盘。
-            pen.line((12.0, 14.0), (12.0, 3.5));
-            pen.polyline(&[(7.5, 8.0), (12.0, 3.5), (16.5, 8.0)]);
-            pen.polyline(&[(4.5, 16.5), (4.5, 20.5), (19.5, 20.5), (19.5, 16.5)]);
-        }
+        IconKind::Export | IconKind::Upload => draw_upload(pen),
         IconKind::Search => {
             pen.circle(10.5, 10.5, 6.5);
             pen.line((15.2, 15.2), (20.5, 20.5));
@@ -439,6 +504,75 @@ fn draw(pen: &Pen<'_>, kind: IconKind) {
             pen.line((12.0, 4.0), (12.0, 20.0));
             pen.line((4.0, 12.0), (20.0, 12.0));
         }
+        IconKind::ChevronUp => {
+            pen.polyline(&[(6.0, 15.0), (12.0, 9.0), (18.0, 15.0)]);
+        }
+        IconKind::ChevronLeft => {
+            pen.polyline(&[(15.0, 6.0), (9.0, 12.0), (15.0, 18.0)]);
+        }
+        IconKind::Settings => {
+            // 齿轮：内圆 + 外圆 + 6 个齿（每齿 = 径向短杆 + 切向帽）。
+            pen.circle(12.0, 12.0, 3.0);
+            pen.circle(12.0, 12.0, 7.0);
+            for i in 0..6 {
+                let angle = (i as f32 * 60.0 + 30.0).to_radians();
+                let (sin, cos) = angle.sin_cos();
+                pen.line(
+                    (12.0 + cos * 6.4, 12.0 + sin * 6.4),
+                    (12.0 + cos * 9.0, 12.0 + sin * 9.0),
+                );
+                let (tx, ty) = (-sin * 1.4, cos * 1.4);
+                let tip = (12.0 + cos * 9.0, 12.0 + sin * 9.0);
+                pen.line((tip.0 - tx, tip.1 - ty), (tip.0 + tx, tip.1 + ty));
+            }
+        }
+        IconKind::Info => {
+            pen.circle(12.0, 12.0, 8.5);
+            pen.line((12.0, 10.5), (12.0, 16.0));
+            pen.disc(12.0, 7.5, 1.0);
+        }
+        IconKind::Eye => {
+            // 眼形：上下两段圆弧交于 (3.46,12)/(20.54,12) + 瞳孔。
+            pen.arc(12.0, 16.8, 9.8, 209.3, 330.7);
+            pen.arc(12.0, 7.2, 9.8, 29.3, 150.7);
+            pen.circle(12.0, 12.0, 2.8);
+        }
+        IconKind::EyeOff => {
+            // 眼形在斜线穿过处断开（上弧约 295°、下弧约 115°）+ 斜线。
+            pen.arc(12.0, 16.8, 9.8, 209.3, 285.7);
+            pen.arc(12.0, 16.8, 9.8, 303.7, 330.7);
+            pen.arc(12.0, 7.2, 9.8, 29.3, 105.7);
+            pen.arc(12.0, 7.2, 9.8, 123.7, 150.7);
+            pen.circle(12.0, 12.0, 2.8);
+            pen.line((4.0, 20.0), (20.0, 4.0));
+        }
+        IconKind::Filter => {
+            // 漏斗。
+            pen.closed(&[
+                (3.5, 5.0),
+                (20.5, 5.0),
+                (14.0, 12.5),
+                (14.0, 19.0),
+                (10.0, 20.5),
+                (10.0, 12.5),
+            ]);
+        }
+        IconKind::Sort => {
+            // 左列向上、右列向下。
+            pen.line((8.0, 20.0), (8.0, 4.0));
+            pen.polyline(&[(5.8, 6.2), (8.0, 4.0), (10.2, 6.2)]);
+            pen.line((16.0, 4.0), (16.0, 20.0));
+            pen.polyline(&[(13.8, 17.8), (16.0, 20.0), (18.2, 17.8)]);
+        }
+        IconKind::CheckCircle => {
+            pen.circle(12.0, 12.0, 8.5);
+            pen.polyline(&[(7.5, 12.2), (10.6, 15.2), (16.5, 8.6)]);
+        }
+        IconKind::WarningCircle => {
+            pen.circle(12.0, 12.0, 8.5);
+            pen.line((12.0, 7.5), (12.0, 13.0));
+            pen.disc(12.0, 16.5, 1.0);
+        }
     }
 }
 
@@ -447,21 +581,22 @@ mod tests {
     use super::*;
 
     /// 在 headless Context 中绘制一个图标，返回产生的 Shape 数量。
-    fn render(kind: IconKind, size: f32) -> usize {
-        let ctx = egui::Context::default();
+    ///
+    /// 复用同一个 Context 连续出帧；每帧都清空纹理增量（epaint 的 Drop 断言要求）。
+    fn render(ctx: &egui::Context, kind: IconKind, size: f32) -> usize {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             icon(ui, kind, size, Color32::WHITE);
         });
-        // epaint 的 Drop 断言要求处理纹理增量。
         output.textures_delta.clear();
         output.shapes.len()
     }
 
     #[test]
     fn all_icons_draw_at_all_sizes() {
+        let ctx = egui::Context::default();
         for &kind in IconKind::all() {
-            for size in [16.0, 20.0, 24.0] {
-                let shapes = render(kind, size);
+            for size in [ICON_INLINE, ICON_NAV, ICON_TITLE, 24.0, ICON_EMPTY] {
+                let shapes = render(&ctx, kind, size);
                 assert!(shapes > 0, "{} @ {size} 没有产生任何 Shape", kind.label());
             }
         }
@@ -471,9 +606,30 @@ mod tests {
     fn all_lists_every_kind_once() {
         let unique: std::collections::HashSet<IconKind> = IconKind::all().iter().copied().collect();
         assert_eq!(unique.len(), IconKind::all().len());
-        assert_eq!(IconKind::all().len(), 26);
+        assert_eq!(IconKind::all().len(), 38);
         assert_eq!(IconKind::all().first(), Some(&IconKind::Dashboard));
-        assert_eq!(IconKind::all().last(), Some(&IconKind::Plus));
+        assert_eq!(IconKind::all().last(), Some(&IconKind::WarningCircle));
+    }
+
+    #[test]
+    fn all_includes_v2_additions() {
+        let all = IconKind::all();
+        for kind in [
+            IconKind::ChevronUp,
+            IconKind::ChevronLeft,
+            IconKind::Settings,
+            IconKind::Info,
+            IconKind::Eye,
+            IconKind::EyeOff,
+            IconKind::Filter,
+            IconKind::Sort,
+            IconKind::Upload,
+            IconKind::Download,
+            IconKind::CheckCircle,
+            IconKind::WarningCircle,
+        ] {
+            assert!(all.contains(&kind), "缺少新图标：{}", kind.label());
+        }
     }
 
     #[test]
@@ -484,6 +640,27 @@ mod tests {
         }
         assert_eq!(seen.len(), IconKind::all().len());
         assert_eq!(IconKind::Dashboard.label(), "仪表盘");
+    }
+
+    #[test]
+    fn line_width_matches_size_tiers() {
+        // 规格 7.1：14→1.0、16→1.25、20→1.5、24→1.75。
+        assert_eq!(line_width(ICON_INLINE), 1.0);
+        assert_eq!(line_width(ICON_NAV), 1.25);
+        assert_eq!(line_width(ICON_TITLE), 1.5);
+        assert_eq!(line_width(24.0), 1.75);
+        // 最小可见线宽 1.0。
+        assert_eq!(line_width(8.0), 1.0);
+        assert_eq!(line_width(1.0), 1.0);
+        // 更大尺寸按比例分档。
+        assert_eq!(line_width(ICON_EMPTY), 2.25);
+        // 单调不减。
+        let mut previous = 0.0;
+        for size in [8.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 32.0, 48.0] {
+            let width = line_width(size);
+            assert!(width >= previous, "线宽应随尺寸单调不减：{size}");
+            previous = width;
+        }
     }
 
     #[test]

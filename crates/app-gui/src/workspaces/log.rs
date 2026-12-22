@@ -84,43 +84,86 @@ fn filter_id() -> egui::Id {
     egui::Id::unique("log-filter")
 }
 
+/// 日志行（规格 9.9）：行高 26 = 徽章 20 + 8 + 消息 12.5（mono）。
+fn log_row(ui: &mut egui::Ui, item: &Notification) {
+    let t = widgets::current_tokens(ui);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::hover());
+    if response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            egui::CornerRadius::same(crate::theme::RADIUS_BUTTON),
+            t.accent_surface(0.04),
+        );
+    }
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(egui::vec2(8.0, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            widgets::badge_dot(ui, item.level.label(), level_tone(item.level));
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new(&item.message)
+                    .monospace()
+                    .size(crate::theme::FONT_LABEL)
+                    .color(t.text_primary),
+            );
+        },
+    );
+}
+
 /// 渲染日志页（仅内存、已脱敏）。
 pub fn ui(ring: &NotificationRing, ui: &mut egui::Ui) {
-    ui.label(egui::RichText::new("仅保存在内存中；敏感字段在写入时已脱敏。").weak());
+    use crate::theme::{FONT_BODY, FONT_CAPTION, FONT_LABEL};
+
+    let t = widgets::current_tokens(ui);
+    ui.label(
+        egui::RichText::new("仅保存在内存中；敏感字段在写入时已脱敏。")
+            .size(FONT_CAPTION)
+            .color(t.text_tertiary),
+    );
+    ui.add_space(8.0);
 
     // 过滤状态从 egui 临时内存取出、编辑后写回（不持久化到磁盘）。
     let mut filter: LogFilter = ui
         .ctx()
         .data_mut(|data| data.get_persisted(filter_id()).unwrap_or_default());
     ui.horizontal_wrapped(|ui| {
-        ui.label("级别");
-        egui::ComboBox::from_id_salt("log-level")
-            .selected_text(filter.level.map(NotifyLevel::label).unwrap_or("全部"))
-            .show_ui(ui, |ui| {
-                for level in LogFilter::LEVELS {
-                    let label = level.map(NotifyLevel::label).unwrap_or("全部");
-                    ui.selectable_value(&mut filter.level, level, label);
-                }
-            });
-        ui.label("关键词");
-        let t = widgets::current_tokens(ui);
-        crate::icons::icon(ui, IconKind::Search, 14.0, t.text_secondary);
-        ui.add(
-            egui::TextEdit::singleline(&mut filter.query)
-                .hint_text("匹配消息内容")
-                .desired_width(200.0),
+        ui.label(
+            egui::RichText::new("级别")
+                .size(FONT_LABEL)
+                .color(t.text_secondary),
         );
-        if ui
-            .add_enabled(filter.is_active(), egui::Button::new("清除过滤"))
-            .clicked()
-        {
-            filter = LogFilter::default();
-        }
+        let selected_text = filter.level.map(NotifyLevel::label).unwrap_or("全部");
+        widgets::combo(ui, "log-level", selected_text, 120.0, |ui| {
+            for level in LogFilter::LEVELS {
+                let label = level.map(NotifyLevel::label).unwrap_or("全部");
+                if ui.selectable_label(filter.level == level, label).clicked() {
+                    filter.level = level;
+                    ui.close();
+                }
+            }
+        });
+        ui.label(
+            egui::RichText::new("关键词")
+                .size(FONT_LABEL)
+                .color(t.text_secondary),
+        );
+        crate::icons::icon(ui, IconKind::Search, 14.0, t.text_secondary);
+        widgets::text_input_sized(ui, &mut filter.query, "匹配消息内容", 200.0);
+        ui.add_enabled_ui(filter.is_active(), |ui| {
+            if widgets::button_small(ui, "清除过滤").clicked() {
+                filter = LogFilter::default();
+            }
+        });
     });
     ui.ctx()
         .data_mut(|data| data.insert_persisted(filter_id(), filter.clone()));
 
+    ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
         for (level, count) in counts_by_level(ring) {
             widgets::badge_dot(
                 ui,
@@ -129,17 +172,28 @@ pub fn ui(ring: &NotificationRing, ui: &mut egui::Ui) {
             );
         }
     });
+    ui.add_space(8.0);
     ui.separator();
+    ui.add_space(8.0);
 
     let matched = filter.apply(ring);
-    ui.horizontal(|ui| {
-        ui.label(format!("显示 {}", count_text(matched.len(), ring.len())));
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new(format!("显示 {}", count_text(matched.len(), ring.len())))
+                .size(FONT_BODY)
+                .color(t.text_primary),
+        );
         if filter.is_active() {
             widgets::badge(ui, "已过滤", BadgeTone::Info);
         }
     });
+    ui.add_space(8.0);
 
+    let list_height = ui.available_height().clamp(200.0, 560.0);
     egui::ScrollArea::vertical()
+        .id_salt("log-list")
+        .max_height(list_height)
+        .auto_shrink([false, false])
         .stick_to_bottom(true)
         .show(ui, |ui| {
             if ring.is_empty() {
@@ -151,12 +205,11 @@ pub fn ui(ring: &NotificationRing, ui: &mut egui::Ui) {
                 return;
             }
             for item in matched {
-                ui.horizontal(|ui| {
-                    widgets::badge_dot(ui, item.level.label(), level_tone(item.level));
-                    ui.label(&item.message);
-                });
+                log_row(ui, item);
             }
         });
+
+    ui.add_space(16.0);
 }
 
 #[cfg(test)]
