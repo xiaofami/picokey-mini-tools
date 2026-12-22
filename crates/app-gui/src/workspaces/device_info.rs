@@ -172,8 +172,11 @@ impl DeviceInfoState {
     pub fn summary_rows(&self) -> Vec<(String, String)> {
         let info = self.info.as_ref();
         vec![
-            ("固件版本".to_owned(), info_text(info, firmware_text)),
-            ("AAGUID".to_owned(), info_text(info, short_aaguid)),
+            ("固件版本".to_owned(), info_text(info, short_firmware)),
+            (
+                "AAGUID".to_owned(),
+                info_text(info, |info| short_aaguid(&info.aaguid_hex())),
+            ),
             (
                 "PIN 已设置".to_owned(),
                 info_text(info, |info| yes_no(info.pin_set())),
@@ -182,7 +185,7 @@ impl DeviceInfoState {
             (
                 "PIN 长度".to_owned(),
                 info_text(info, |info| {
-                    format!("{}–{}", info.min_pin_length(), info.max_pin_length())
+                    pin_length_text(info.min_pin_length(), info.max_pin_length())
                 }),
             ),
             (
@@ -340,15 +343,31 @@ fn retries_summary(retries: Option<PinRetries>) -> String {
     }
 }
 
-/// 摘要用的短 AAGUID：前 8 个十六进制字符 + 省略号。
-fn short_aaguid(info: &AuthenticatorInfo) -> String {
-    let full = info.aaguid_hex();
+/// 摘要用的短固件版本：只显示 `major.minor.0`，不带 raw 十六进制。
+fn short_firmware(info: &AuthenticatorInfo) -> String {
+    short_firmware_version(info.firmware_version)
+}
+
+fn short_firmware_version(version: Option<u32>) -> String {
+    match version {
+        Some(v) => format!("{}.{}.0", v >> 8, v & 0xFF),
+        None => NOT_PROVIDED.to_owned(),
+    }
+}
+
+/// 摘要用的短 AAGUID：前 8 个字符 + 省略号（不超过 8 字符则原样）。
+fn short_aaguid(full: &str) -> String {
     if full.chars().count() > 8 {
         let head: String = full.chars().take(8).collect();
         format!("{head}…")
     } else {
-        full
+        full.to_owned()
     }
+}
+
+/// 摘要用的 PIN 长度范围：`最小–最大`（如 `4–63`）。
+fn pin_length_text(min: usize, max: usize) -> String {
+    format!("{min}–{max}")
 }
 
 fn config_commands_text(info: &AuthenticatorInfo) -> String {
@@ -556,23 +575,31 @@ fn copy_target_for_key(key: &str) -> Option<CopyTarget> {
 }
 
 /// 摘要卡中的一个紧凑条目（规格 9.2）：键 11 三级文字 + 4 + 值 13/600 主文字。
+///
+/// 键与值合成**单个** [`egui::text::LayoutJob`]：`horizontal_wrapped` 只会把单个
+/// 控件当作整体换行，嵌套 `ui.horizontal` 在窄宽度下会被截断（“剩余…”问题）。
 fn summary_chip(ui: &mut egui::Ui, key: &str, value: &str) -> egui::Response {
     let tokens = widgets::current_tokens(ui);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = SPACING_XS;
-        ui.label(
-            RichText::new(key)
-                .size(FONT_CAPTION)
-                .color(tokens.text_tertiary),
-        );
-        ui.label(
-            RichText::new(value)
-                .size(FONT_BODY)
-                .strong()
-                .color(tokens.text_primary),
-        );
-    })
-    .response
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        key,
+        0.0,
+        egui::TextFormat {
+            font_id: egui::FontId::proportional(FONT_CAPTION),
+            color: tokens.text_tertiary,
+            ..Default::default()
+        },
+    );
+    job.append(
+        value,
+        SPACING_XS,
+        egui::TextFormat {
+            font_id: egui::FontId::proportional(FONT_BODY),
+            color: tokens.text_primary,
+            ..Default::default()
+        },
+    );
+    ui.add(egui::Label::new(job).selectable(false))
 }
 
 /// 首屏关键摘要卡：不滚动即可看到 picokey info 的核心信息。
@@ -678,15 +705,19 @@ fn section_card(state: &mut DeviceInfoState, ui: &mut egui::Ui, section: &InfoSe
     }
 }
 
-/// 六组信息卡的列数：<760 一列、760–1100 两列、≥1100 三列。
+/// 单张信息卡的最小列宽：低于它键值列会过窄、长值频繁换行。
+pub const INFO_CARD_MIN_COLUMN_WIDTH: f32 = 340.0;
+/// 信息卡最多列数（再宽也只是留白）。
+pub const INFO_CARD_MAX_COLUMNS: usize = 3;
+
+/// 六组信息卡的列数：按最小列宽动态计算并限制在 1..=3。
+///
+/// 断点（`floor(width / 340)` 后 clamp）：
+/// 339→1、340→1（恰好一个最小列宽）、679→1、680→2、1019→2、1020→3、2000→3。
+/// 窗口 1140 + 紧凑侧栏 180 时内容区约 928 → 2 列，不再挤成三列被截断。
 pub fn info_card_columns(available_width: f32) -> usize {
-    if available_width >= 1100.0 {
-        3
-    } else if available_width >= 760.0 {
-        2
-    } else {
-        1
-    }
+    let columns = (available_width / INFO_CARD_MIN_COLUMN_WIDTH).floor();
+    (columns as usize).clamp(1, INFO_CARD_MAX_COLUMNS)
 }
 
 /// 设备信息页：工具条（刷新/复制/状态）+ 首屏摘要 + 六组折叠卡片。
@@ -866,7 +897,8 @@ mod tests {
         let full_aaguid = state.info.as_ref().unwrap().aaguid_hex();
         let rows = state.summary_rows();
         assert_eq!(rows.len(), 10);
-        assert_eq!(find_summary(&rows, "固件版本"), "8.2.0 (raw=0x0802)");
+        // 摘要只显示短固件版本，不带 raw。
+        assert_eq!(find_summary(&rows, "固件版本"), "8.2.0");
         let short = find_summary(&rows, "AAGUID");
         assert!(short.ends_with('…'));
         assert_eq!(short, format!("{}…", &full_aaguid[..8]));
@@ -1087,12 +1119,87 @@ mod tests {
 
     #[test]
     fn info_card_columns_follow_available_width() {
-        assert_eq!(info_card_columns(320.0), 1);
-        assert_eq!(info_card_columns(759.0), 1);
-        assert_eq!(info_card_columns(760.0), 2);
-        assert_eq!(info_card_columns(1099.0), 2);
-        assert_eq!(info_card_columns(1100.0), 3);
-        assert_eq!(info_card_columns(1600.0), 3);
+        // 最小列宽 340：floor(width / 340) 后 clamp 到 1..=3。
+        assert_eq!(info_card_columns(0.0), 1);
+        assert_eq!(info_card_columns(339.0), 1);
+        assert_eq!(info_card_columns(340.0), 1);
+        assert_eq!(info_card_columns(679.0), 1);
+        assert_eq!(info_card_columns(680.0), 2);
+        assert_eq!(info_card_columns(1019.0), 2);
+        assert_eq!(info_card_columns(1020.0), 3);
+        assert_eq!(info_card_columns(2000.0), 3);
+        // 窗口 1140 + 紧凑侧栏 180 + 页面内边距：内容区约 928 → 两列。
+        assert_eq!(info_card_columns(928.0), 2);
+    }
+
+    #[test]
+    fn summary_text_helpers_shorten_long_values() {
+        assert_eq!(short_firmware_version(Some(0x0802)), "8.2.0");
+        assert_eq!(short_firmware_version(Some(0x0100)), "1.0.0");
+        assert_eq!(short_firmware_version(None), NOT_PROVIDED);
+
+        let full = "0123456789abcdef0123456789abcdef";
+        assert_eq!(short_aaguid(full), "01234567…");
+        assert_eq!(short_aaguid("01234567"), "01234567");
+        assert_eq!(short_aaguid("abc"), "abc");
+
+        assert_eq!(pin_length_text(4, 63), "4–63");
+        assert_eq!(pin_length_text(6, 8), "6–8");
+    }
+
+    /// 断言所有文本图元都没有超出给定右边界（衡量“无溢出”）。
+    fn assert_text_within(output: &egui::FullOutput, max_x: f32) {
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                let right = text.pos.x + text.galley.size().x;
+                assert!(
+                    right <= max_x + 1.0,
+                    "文本溢出（右边界 {right:.1} > {max_x}）：{}",
+                    text.galley.text()
+                );
+            }
+        }
+    }
+
+    fn width_input(width: f32, height: f32) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, height),
+            )),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn summary_card_does_not_overflow_at_narrow_widths() {
+        let ctx = egui::Context::default();
+        let mut device = FakeDevice::new();
+        let mut state = DeviceInfoState::default();
+        state.load(&mut device);
+        for width in [700.0, 900.0, 1200.0, 1600.0] {
+            let mut output = ctx.run_ui(width_input(width, 800.0), |ui| {
+                ui.set_max_width(width);
+                summary_card(&state, ui);
+            });
+            output.textures_delta.clear();
+            assert_text_within(&output, width);
+        }
+    }
+
+    #[test]
+    fn ui_renders_at_responsive_widths_without_overflow() {
+        let ctx = egui::Context::default();
+        let mut device = FakeDevice::new();
+        let mut state = DeviceInfoState::default();
+        for width in [700.0, 900.0, 1200.0, 1600.0] {
+            let mut output = ctx.run_ui(width_input(width, 900.0), |ui| {
+                super::ui(&mut state, &mut device, ui);
+            });
+            output.textures_delta.clear();
+            // 摘要芯片是单个可换行控件：在任意宽度下都不应超出内容区。
+            assert_text_within(&output, width);
+        }
     }
 
     #[test]

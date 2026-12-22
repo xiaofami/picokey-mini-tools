@@ -332,8 +332,12 @@ pub fn nav_item(ui: &mut egui::Ui, icon: &str, text: &str, selected: bool) -> eg
 
 /// 导航行高度（逻辑像素，规格 6.12）。
 pub const NAV_ITEM_HEIGHT: f32 = CONTROL_HEIGHT_NAV;
+/// 紧凑导航行高度：仅图标时更紧（30），比完整导航（34）矮。
+pub const NAV_ITEM_HEIGHT_COMPACT: f32 = 30.0;
 /// 导航图标尺寸（逻辑像素）。
 pub const NAV_ICON_SIZE: f32 = icons::ICON_NAV;
+/// 紧凑导航图标尺寸：仅图标时略大（18），保证可辨识。
+pub const NAV_ICON_SIZE_COMPACT: f32 = 18.0;
 /// 选中态左侧强调条宽度（逻辑像素）。
 pub const NAV_ACCENT_BAR_WIDTH: f32 = 2.0;
 /// 选中态左侧强调条高度（逻辑像素）。
@@ -481,7 +485,7 @@ pub fn nav_item_icon(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// 紧凑导航项（<1100 宽）：只画居中的 16px 图标，hover 用 tooltip 显示名称。
+/// 紧凑导航项（<1200 宽）：只画居中的 18px 图标（行高 30），hover 用 tooltip 显示名称。
 pub fn nav_item_icon_compact(
     ui: &mut egui::Ui,
     kind: IconKind,
@@ -490,12 +494,14 @@ pub fn nav_item_icon_compact(
 ) -> egui::Response {
     let t = current_tokens(ui);
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), NAV_ITEM_HEIGHT),
+        egui::vec2(ui.available_width(), NAV_ITEM_HEIGHT_COMPACT),
         Sense::click(),
     );
     let (icon_color, _) = paint_nav_item(ui, rect, &response, selected, t);
-    let icon_rect =
-        egui::Rect::from_center_size(rect.center(), egui::vec2(NAV_ICON_SIZE, NAV_ICON_SIZE));
+    let icon_rect = egui::Rect::from_center_size(
+        rect.center(),
+        egui::vec2(NAV_ICON_SIZE_COMPACT, NAV_ICON_SIZE_COMPACT),
+    );
     icons::paint_icon(ui.painter(), icon_rect, kind, icon_color);
     if focus_ring_visible(ui.is_enabled(), response.has_focus()) {
         paint_focus_ring(
@@ -2998,6 +3004,15 @@ mod tests {
         assert_eq!(NAV_ACCENT_BAR_WIDTH, 2.0);
         assert_eq!(NAV_ACCENT_BAR_HEIGHT, 16.0);
         assert_eq!(NAV_PADDING_X, 10.0);
+    }
+
+    #[test]
+    fn compact_nav_is_tighter_than_full_nav() {
+        // 折叠窗口后的紧凑侧栏：行高 30（<34）、图标 18（>16）。
+        assert_eq!(NAV_ITEM_HEIGHT_COMPACT, 30.0);
+        assert_eq!(NAV_ICON_SIZE_COMPACT, 18.0);
+        const { assert!(NAV_ITEM_HEIGHT_COMPACT < NAV_ITEM_HEIGHT) };
+        const { assert!(NAV_ICON_SIZE_COMPACT > NAV_ICON_SIZE) };
     }
 
     #[test]

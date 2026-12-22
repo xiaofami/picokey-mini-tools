@@ -239,13 +239,38 @@ pub fn page_padding(available_width: f32) -> f32 {
     }
 }
 
-/// 侧栏底部固定区高度估算：导航滚动区据此预留空间（紧凑模式省略快捷键说明）。
+/// 侧栏底部固定区高度估算：导航滚动区据此预留空间。
+///
+/// 紧凑模式只保留主题按钮（按钮高 + 底部留白）；完整模式含安全提示、
+/// 快捷键说明与后端徽章。
 pub fn sidebar_footer_height(compact: bool) -> f32 {
     if compact {
-        72.0
+        widgets::BUTTON_HEIGHT + SPACING_MD
     } else {
         112.0
     }
+}
+
+/// 导航分组之间的留白：紧凑模式 12（并画极细分隔线），完整模式 16。
+pub fn nav_group_gap(compact: bool) -> f32 {
+    if compact {
+        SPACING_MD
+    } else {
+        SPACING_LG
+    }
+}
+
+/// 紧凑分组间隔：占 [`nav_group_gap`] 高度，在留白中央画 1px 分隔线。
+fn compact_group_gap(ui: &mut egui::Ui, tokens: theme::DesignTokens) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), nav_group_gap(true)),
+        egui::Sense::hover(),
+    );
+    ui.painter().hline(
+        (rect.left() + SPACING_SM)..=(rect.right() - SPACING_SM),
+        rect.center().y,
+        egui::Stroke::new(1.0, tokens.border_subtle),
+    );
 }
 
 /// 顶栏右侧动作（规格 8.3）：刷新当前页 + 切换主题。
@@ -631,11 +656,19 @@ impl PicoKeyApp {
 
     /// 侧栏品牌头、环境徽章与六组导航（可滚动部分）。
     fn sidebar_nav(&mut self, ui: &mut egui::Ui, compact: bool, tokens: theme::DesignTokens) {
-        ui.horizontal(|ui| {
-            let brand = icons::icon(ui, IconKind::Passkey, icons::ICON_TITLE, tokens.accent);
-            if compact {
-                widgets::with_tooltip(brand, "PicoKey GUI");
-            } else {
+        if compact {
+            // 品牌区只显示居中的图标，hover 用 tooltip 给出名称。
+            let (rect, response) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), icons::ICON_TITLE),
+                egui::Sense::hover(),
+            );
+            let icon_rect =
+                egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(icons::ICON_TITLE));
+            icons::paint_icon(ui.painter(), icon_rect, IconKind::Passkey, tokens.accent);
+            widgets::with_tooltip(response, "PicoKey GUI");
+        } else {
+            ui.horizontal(|ui| {
+                icons::icon(ui, IconKind::Passkey, icons::ICON_TITLE, tokens.accent);
                 ui.vertical(|ui| {
                     ui.label(
                         RichText::new("PicoKey GUI")
@@ -649,59 +682,72 @@ impl PicoKeyApp {
                             .color(tokens.text_secondary),
                     );
                 });
-            }
-        });
+            });
+        }
         ui.add_space(SPACING_SM);
         let (real, total) = self.backend_counts();
         let (text, tone) = environment_badge(real, total, self.deps.demo, compact);
         widgets::badge_dot(ui, &text, tone);
-        ui.add_space(SPACING_MD);
+        // 紧凑模式整体收紧：徽章与分隔线、分隔线与导航之间只用 8。
+        let section_gap = if compact { SPACING_SM } else { SPACING_MD };
+        ui.add_space(section_gap);
         ui.separator();
-        ui.add_space(SPACING_MD);
+        ui.add_space(section_gap);
 
-        // 分组导航：group-label 10.5，导航项 34 高；组间 16、项间 2。
-        for (index, group) in NAV_GROUPS.iter().enumerate() {
-            if index > 0 {
-                ui.add_space(SPACING_LG);
-            }
-            if !compact {
-                ui.label(
-                    RichText::new(group.title)
-                        .size(FONT_GROUP)
-                        .strong()
-                        .color(tokens.text_tertiary),
-                );
-                ui.add_space(SPACING_XS);
-            }
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for workspace in group.items {
-                    let selected = self.state.active == *workspace;
-                    let response = if compact {
-                        widgets::nav_item_icon_compact(
-                            ui,
-                            workspace_icon(*workspace),
-                            workspace.label(),
-                            selected,
-                        )
+        // 分组导航：完整模式行高 34、组间 16；紧凑模式行高 30、组间 12，
+        // 并用极细分隔线保留分组语义，10 个图标从顶部紧凑排列。
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (index, group) in NAV_GROUPS.iter().enumerate() {
+                if index > 0 {
+                    if compact {
+                        compact_group_gap(ui, tokens);
                     } else {
-                        widgets::nav_item_icon(
-                            ui,
-                            workspace_icon(*workspace),
-                            workspace.label(),
-                            selected,
-                        )
-                    };
-                    if response.clicked() {
-                        self.state.navigate(*workspace);
-                        self.state.sidebar_overlay_open = false;
+                        ui.add_space(nav_group_gap(false));
                     }
                 }
-            });
-        }
+                if !compact {
+                    ui.label(
+                        RichText::new(group.title)
+                            .size(FONT_GROUP)
+                            .strong()
+                            .color(tokens.text_tertiary),
+                    );
+                    ui.add_space(SPACING_XS);
+                }
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = if compact { 1.0 } else { 2.0 };
+                    for workspace in group.items {
+                        let selected = self.state.active == *workspace;
+                        let response = if compact {
+                            widgets::nav_item_icon_compact(
+                                ui,
+                                workspace_icon(*workspace),
+                                workspace.label(),
+                                selected,
+                            )
+                        } else {
+                            widgets::nav_item_icon(
+                                ui,
+                                workspace_icon(*workspace),
+                                workspace.label(),
+                                selected,
+                            )
+                        };
+                        if response.clicked() {
+                            self.state.navigate(*workspace);
+                            self.state.sidebar_overlay_open = false;
+                        }
+                    }
+                });
+            }
+        });
     }
 
     /// 侧栏底部固定区：后端连接状态、快捷键、主题按钮与安全提示。
+    ///
+    /// 紧凑模式只保留主题按钮（后端状态已由顶部环境徽章显示），
+    /// 高度与 [`sidebar_footer_height(true)`] 严格对应，不再重叠。
     fn sidebar_footer(
         &mut self,
         ui: &mut egui::Ui,
@@ -710,30 +756,29 @@ impl PicoKeyApp {
         tokens: theme::DesignTokens,
     ) {
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-            if !compact {
-                ui.label(
-                    RichText::new("敏感值不写入日志")
-                        .size(FONT_CAPTION)
-                        .color(tokens.text_tertiary),
-                );
-                ui.add_space(SPACING_XS);
+            if compact {
+                ui.add_space(SPACING_MD);
+                if widgets::button_secondary(ui, self.state.theme.label()).clicked() {
+                    self.toggle_theme(ctx);
+                }
+                return;
             }
-            let theme_text = if compact {
-                self.state.theme.label().to_owned()
-            } else {
-                format!("主题：{}（t）", self.state.theme.label())
-            };
+            ui.label(
+                RichText::new("敏感值不写入日志")
+                    .size(FONT_CAPTION)
+                    .color(tokens.text_tertiary),
+            );
+            ui.add_space(SPACING_XS);
+            let theme_text = format!("主题：{}（t）", self.state.theme.label());
             if widgets::button_secondary(ui, &theme_text).clicked() {
                 self.toggle_theme(ctx);
             }
-            if !compact {
-                ui.add_space(SPACING_XS);
-                ui.label(
-                    RichText::new("r 刷新 · t 主题 · q 退出")
-                        .size(FONT_CAPTION)
-                        .color(tokens.text_tertiary),
-                );
-            }
+            ui.add_space(SPACING_XS);
+            ui.label(
+                RichText::new("r 刷新 · t 主题 · q 退出")
+                    .size(FONT_CAPTION)
+                    .color(tokens.text_tertiary),
+            );
             ui.add_space(SPACING_XS);
             let (real, total) = self.backend_counts();
             widgets::badge_dot(
@@ -1395,6 +1440,25 @@ mod tests {
         assert_eq!(page_padding(1200.0), 24.0);
         assert_eq!(page_padding(1600.0), 24.0);
         assert!(sidebar_footer_height(true) < sidebar_footer_height(false));
+    }
+
+    #[test]
+    fn compact_footer_height_fits_its_single_button() {
+        // 紧凑 footer 只剩主题按钮：预留高度必须容纳按钮 + 底部留白。
+        assert_eq!(
+            sidebar_footer_height(true),
+            widgets::BUTTON_HEIGHT + SPACING_MD
+        );
+        assert!(sidebar_footer_height(true) >= widgets::BUTTON_HEIGHT);
+        // 完整 footer 仍是原来的固定高度。
+        assert_eq!(sidebar_footer_height(false), 112.0);
+    }
+
+    #[test]
+    fn nav_group_gap_tightens_in_compact_mode() {
+        assert_eq!(nav_group_gap(true), SPACING_MD);
+        assert_eq!(nav_group_gap(false), SPACING_LG);
+        assert!(nav_group_gap(true) < nav_group_gap(false));
     }
 
     #[test]
