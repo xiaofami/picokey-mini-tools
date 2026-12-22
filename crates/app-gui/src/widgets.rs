@@ -125,12 +125,19 @@ pub fn badge_border(tone: BadgeTone, t: DesignTokens) -> Color32 {
     }
 }
 
+/// 徽章胶囊内边距：横 6、纵 1（密度收紧：8×2 → 6×1）。
+pub const BADGE_PADDING_X: f32 = 6.0;
+pub const BADGE_PADDING_Y: f32 = 1.0;
+
 /// 状态胶囊外框：无描边、胶囊圆角、小内边距。
 pub fn badge_frame(t: DesignTokens, tone: BadgeTone) -> Frame {
     Frame::new()
         .fill(badge_bg(tone, t))
         .corner_radius(CornerRadius::same(RADIUS_BADGE))
-        .inner_margin(Margin::symmetric(SPACING_SM as i8, 2))
+        .inner_margin(Margin::symmetric(
+            BADGE_PADDING_X as i8,
+            BADGE_PADDING_Y as i8,
+        ))
 }
 
 /// 状态胶囊徽章。
@@ -138,7 +145,7 @@ pub fn badge(ui: &mut egui::Ui, text: &str, tone: BadgeTone) {
     let t = current_tokens(ui);
     let fg = badge_fg(tone, t);
     badge_frame(t, tone).show(ui, |ui| {
-        ui.set_min_height(CONTROL_HEIGHT_BADGE - 2.0 * 2.0);
+        ui.set_min_height(CONTROL_HEIGHT_BADGE - 2.0 * BADGE_PADDING_Y);
         // 徽章是不可分割的单元：禁止文字换行，容器过窄时由调用方整体换行，
         // 否则会被压缩成逐字竖排。
         ui.add(
@@ -156,9 +163,12 @@ pub fn badge_outline(ui: &mut egui::Ui, text: &str, tone: BadgeTone) {
         .fill(Color32::TRANSPARENT)
         .stroke(Stroke::new(1.0, badge_border(tone, t)))
         .corner_radius(CornerRadius::same(RADIUS_BADGE))
-        .inner_margin(Margin::symmetric(SPACING_SM as i8, 2))
+        .inner_margin(Margin::symmetric(
+            BADGE_PADDING_X as i8,
+            BADGE_PADDING_Y as i8,
+        ))
         .show(ui, |ui| {
-            ui.set_min_height(CONTROL_HEIGHT_BADGE - 2.0 * 2.0);
+            ui.set_min_height(CONTROL_HEIGHT_BADGE - 2.0 * BADGE_PADDING_Y);
             ui.add(
                 egui::Label::new(RichText::new(text).size(FONT_CAPTION).strong().color(fg))
                     .wrap_mode(egui::TextWrapMode::Extend),
@@ -170,13 +180,16 @@ pub fn badge_outline(ui: &mut egui::Ui, text: &str, tone: BadgeTone) {
 // 卡片与标题
 // ---------------------------------------------------------------------------
 
+/// 卡片内边距（密度收紧：16 → 10）。
+pub const CARD_PADDING: f32 = 10.0;
+
 /// 圆角卡片外框：卡片底色 + 1px 描边 + 内边距 + 轻阴影。
 pub fn card_frame(t: DesignTokens) -> Frame {
     Frame::new()
         .fill(t.surface_2)
         .stroke(Stroke::new(1.0, t.border_subtle))
         .corner_radius(CornerRadius::same(RADIUS_CARD))
-        .inner_margin(Margin::same(SPACING_LG as i8))
+        .inner_margin(Margin::same(CARD_PADDING as i8))
         .shadow(theme::shadow_card(t.is_dark))
 }
 
@@ -231,9 +244,9 @@ pub fn page_header(ui: &mut egui::Ui, title: &str, description: &str) {
             .wrap(),
         );
     }
-    ui.add_space(SPACING_LG);
+    ui.add_space(SPACING_SM);
     ui.separator();
-    ui.add_space(SPACING_LG);
+    ui.add_space(SPACING_MD);
 }
 
 /// 分区标题 + 次要说明。
@@ -341,8 +354,8 @@ pub fn nav_item(ui: &mut egui::Ui, icon: &str, text: &str, selected: bool) -> eg
 
 /// 导航行高度（逻辑像素，规格 6.12）。
 pub const NAV_ITEM_HEIGHT: f32 = CONTROL_HEIGHT_NAV;
-/// 紧凑导航行高度：仅图标时更紧（30），比完整导航（34）矮。
-pub const NAV_ITEM_HEIGHT_COMPACT: f32 = 30.0;
+/// 紧凑导航行高度：仅图标时更紧（24），比完整导航（28）矮。
+pub const NAV_ITEM_HEIGHT_COMPACT: f32 = 24.0;
 /// 导航图标尺寸（逻辑像素）。
 pub const NAV_ICON_SIZE: f32 = icons::ICON_NAV;
 /// 紧凑导航图标尺寸：仅图标时略大（18），保证可辨识。
@@ -603,7 +616,7 @@ pub fn metric_card_icon_response(
                     ui.add(
                         egui::Label::new(
                             RichText::new(hint)
-                                .size(FONT_CAPTION)
+                                .size(METRIC_HINT_FONT)
                                 .color(t.text_tertiary),
                         )
                         .truncate(),
@@ -704,7 +717,7 @@ pub fn kv_grid(ui: &mut egui::Ui, id: &str, rows: &[(String, String)]) {
     egui::Grid::new(id)
         .num_columns(2)
         .striped(true)
-        .spacing([SPACING_LG, SPACING_SM])
+        .spacing([SPACING_LG, SPACING_XS])
         .max_col_width(max_width)
         .show(ui, |ui| {
             for (key, value) in normalize_kv_rows(rows) {
@@ -751,7 +764,7 @@ pub fn danger_frame(t: DesignTokens) -> Frame {
         .fill(t.danger_bg)
         .stroke(Stroke::new(1.0, t.danger_border))
         .corner_radius(CornerRadius::same(RADIUS_CARD))
-        .inner_margin(Margin::same(SPACING_LG as i8))
+        .inner_margin(Margin::same(CARD_PADDING as i8))
 }
 
 /// 危险操作卡片：危险底色 + 警告标题 + 自定义内容。
@@ -863,13 +876,20 @@ pub fn empty_state_action(
     clicked
 }
 
+/// 工具条内边距：横 8、纵 4（随卡片内边距同比收紧）。
+pub const TOOLBAR_PADDING_X: f32 = SPACING_SM;
+pub const TOOLBAR_PADDING_Y: f32 = SPACING_XS;
+
 /// 工具条外框：面板底色 + 描边 + 内边距（规格 6.18）。
 pub fn toolbar_frame(t: DesignTokens) -> Frame {
     Frame::new()
         .fill(t.surface_1)
         .stroke(Stroke::new(1.0, t.border_subtle))
         .corner_radius(CornerRadius::same(RADIUS_BUTTON))
-        .inner_margin(Margin::symmetric(SPACING_MD as i8, SPACING_SM as i8))
+        .inner_margin(Margin::symmetric(
+            TOOLBAR_PADDING_X as i8,
+            TOOLBAR_PADDING_Y as i8,
+        ))
 }
 
 /// 一行操作区（内容自动换行）。
@@ -1087,7 +1107,7 @@ pub fn key_value_table(ui: &mut egui::Ui, id: &str, rows: &[(&str, &str)]) {
     egui::Grid::new(id)
         .num_columns(2)
         .striped(true)
-        .spacing([SPACING_LG, SPACING_SM])
+        .spacing([SPACING_LG, SPACING_XS])
         .show(ui, |ui| {
             for (k, v) in rows {
                 ui.label(RichText::new(*k).size(FONT_LABEL).color(t.text_secondary));
@@ -1111,7 +1131,7 @@ pub fn probe_table(ui: &mut egui::Ui, rows: &[(&str, &ProbeStatus)]) {
     egui::Grid::new("dashboard-probe-table")
         .num_columns(3)
         .striped(true)
-        .spacing([SPACING_LG, SPACING_SM])
+        .spacing([SPACING_LG, SPACING_XS])
         .show(ui, |ui| {
             header(ui, "项目");
             header(ui, "状态");
@@ -1459,7 +1479,10 @@ pub fn form_field(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str
         let edit = egui::TextEdit::singleline(value)
             .hint_text(hint)
             .password(password)
-            .margin(Margin::symmetric(10, 6));
+            .margin(Margin::symmetric(
+                INPUT_PADDING_X as i8,
+                INPUT_PADDING_Y as i8,
+            ));
         ui.add(edit);
     });
 }
@@ -2012,8 +2035,8 @@ pub fn icon_button_sized(
 pub const INPUT_HEIGHT: f32 = CONTROL_HEIGHT_INPUT;
 /// 输入框横向内边距。
 pub const INPUT_PADDING_X: f32 = 10.0;
-/// 输入框纵向内边距。
-pub const INPUT_PADDING_Y: f32 = 6.0;
+/// 输入框纵向内边距（密度收紧：6 → 4，配合 24 高的输入框）。
+pub const INPUT_PADDING_Y: f32 = 4.0;
 /// 默认输入宽度。
 pub const INPUT_DEFAULT_WIDTH: f32 = 200.0;
 /// 路径类输入宽度。
@@ -2460,7 +2483,7 @@ impl<'a> TableColumn<'a> {
 pub fn table_header_frame(t: DesignTokens) -> Frame {
     Frame::new()
         .fill(t.surface_1)
-        .inner_margin(Margin::symmetric(SPACING_MD as i8, SPACING_SM as i8))
+        .inner_margin(Margin::symmetric(SPACING_MD as i8, SPACING_XS as i8))
 }
 
 /// 计算列宽：固定列原样，弹性列均分剩余宽度（不足时不小于 0）。
@@ -2750,20 +2773,22 @@ pub fn with_tooltip(response: egui::Response, text: &str) -> egui::Response {
 
 /// 指标卡最小宽度（规格 6.14）。
 pub const METRIC_CARD_MIN_WIDTH: f32 = 180.0;
-/// 指标卡最小高度：紧凑横版的内容约 74，留一点余量。
-pub const METRIC_CARD_MIN_HEIGHT: f32 = 64.0;
-/// 指标卡高度规格上限：横版布局内容自适应，不应超过该值（测试按 ≤80 验收）。
-pub const METRIC_CARD_MAX_HEIGHT: f32 = 76.0;
-/// 指标卡内边距（规格 6.14）：紧凑横版从 14 收到 8。
-pub const METRIC_CARD_PADDING: f32 = 8.0;
+/// 指标卡最小高度：紧凑横版的内容约 55，留一点余量。
+pub const METRIC_CARD_MIN_HEIGHT: f32 = 56.0;
+/// 指标卡高度规格上限：横版布局内容自适应，不应超过该值（测试按 ≤64 验收）。
+pub const METRIC_CARD_MAX_HEIGHT: f32 = 64.0;
+/// 指标卡内边距（规格 6.14）：密度收紧后 6。
+pub const METRIC_CARD_PADDING: f32 = 6.0;
 /// 指标卡图标与标题的间距。
 pub const METRIC_ICON_GAP: f32 = 8.0;
 /// 指标卡左侧语义色圆底直径。
-pub const METRIC_ICON_BADGE: f32 = 32.0;
+pub const METRIC_ICON_BADGE: f32 = 26.0;
 /// 指标卡标题字号。
-pub const METRIC_TITLE_FONT: f32 = 12.0;
+pub const METRIC_TITLE_FONT: f32 = 11.5;
 /// 指标卡数值字号。
-pub const METRIC_VALUE_FONT: f32 = 22.0;
+pub const METRIC_VALUE_FONT: f32 = 20.0;
+/// 指标卡说明字号（比 caption 更紧一档，仍可读）。
+pub const METRIC_HINT_FONT: f32 = 11.0;
 /// 指标卡网格宽屏断点：≥1000 四列。
 pub const METRIC_GRID_BREAKPOINT: f32 = 1000.0;
 /// 指标卡网格中屏断点：640–1000 两列，低于此值单列。
@@ -2961,7 +2986,10 @@ mod tests {
             let frame = badge_frame(t, tone);
             assert_eq!(frame.fill, badge_bg(tone, t));
             assert_eq!(frame.corner_radius, CornerRadius::same(RADIUS_BADGE));
-            assert_eq!(frame.inner_margin, Margin::symmetric(SPACING_SM as i8, 2));
+            assert_eq!(
+                frame.inner_margin,
+                Margin::symmetric(BADGE_PADDING_X as i8, BADGE_PADDING_Y as i8)
+            );
             assert_eq!(frame.stroke, Stroke::NONE);
             // v2 使用不透明的语义底色令牌。
             assert_eq!(frame.fill.to_array()[3], 255);
@@ -3013,7 +3041,7 @@ mod tests {
             assert_eq!(frame.fill, t.surface_2);
             assert_eq!(frame.stroke, Stroke::new(1.0, t.border_subtle));
             assert_eq!(frame.corner_radius, CornerRadius::same(RADIUS_CARD));
-            assert_eq!(frame.inner_margin, Margin::same(SPACING_LG as i8));
+            assert_eq!(frame.inner_margin, Margin::same(CARD_PADDING as i8));
             assert_eq!(frame.shadow, theme::shadow_card(t.is_dark));
             assert_eq!(frame.shadow.offset, [0, 1]);
             assert!(frame.shadow.blur > 0);
@@ -3028,7 +3056,7 @@ mod tests {
             assert_eq!(frame.stroke, Stroke::new(1.0, t.danger_border));
             assert_eq!(frame.fill, t.danger_bg);
             assert_eq!(frame.corner_radius, CornerRadius::same(RADIUS_CARD));
-            assert_eq!(frame.inner_margin, Margin::same(SPACING_LG as i8));
+            assert_eq!(frame.inner_margin, Margin::same(CARD_PADDING as i8));
             assert_eq!(frame.shadow, egui::epaint::Shadow::NONE);
         }
     }
@@ -3042,7 +3070,7 @@ mod tests {
             assert_eq!(frame.corner_radius, CornerRadius::same(RADIUS_BUTTON));
             assert_eq!(
                 frame.inner_margin,
-                Margin::symmetric(SPACING_MD as i8, SPACING_SM as i8)
+                Margin::symmetric(TOOLBAR_PADDING_X as i8, TOOLBAR_PADDING_Y as i8)
             );
         }
     }
@@ -3127,7 +3155,7 @@ mod tests {
 
     #[test]
     fn nav_item_dimensions_match_spec() {
-        assert_eq!(NAV_ITEM_HEIGHT, 34.0);
+        assert_eq!(NAV_ITEM_HEIGHT, 28.0);
         assert_eq!(NAV_ICON_SIZE, 16.0);
         assert_eq!(NAV_ACCENT_BAR_WIDTH, 2.0);
         assert_eq!(NAV_ACCENT_BAR_HEIGHT, 16.0);
@@ -3136,8 +3164,8 @@ mod tests {
 
     #[test]
     fn compact_nav_is_tighter_than_full_nav() {
-        // 折叠窗口后的紧凑侧栏：行高 30（<34）、图标 18（>16）。
-        assert_eq!(NAV_ITEM_HEIGHT_COMPACT, 30.0);
+        // 折叠窗口后的紧凑侧栏：行高 24（<28）、图标 18（>16）。
+        assert_eq!(NAV_ITEM_HEIGHT_COMPACT, 24.0);
         assert_eq!(NAV_ICON_SIZE_COMPACT, 18.0);
         const { assert!(NAV_ITEM_HEIGHT_COMPACT < NAV_ITEM_HEIGHT) };
         const { assert!(NAV_ICON_SIZE_COMPACT > NAV_ICON_SIZE) };
@@ -3428,8 +3456,8 @@ mod tests {
         assert_eq!(metric_grid_columns(639.0), 1);
         assert_eq!(metric_grid_columns(320.0), 1);
         assert_eq!(METRIC_CARD_MIN_WIDTH, 180.0);
-        assert_eq!(METRIC_CARD_MIN_HEIGHT, 64.0);
-        assert_eq!(METRIC_CARD_MAX_HEIGHT, 76.0);
+        assert_eq!(METRIC_CARD_MIN_HEIGHT, 56.0);
+        assert_eq!(METRIC_CARD_MAX_HEIGHT, 64.0);
     }
 
     #[test]
@@ -3473,7 +3501,7 @@ mod tests {
             assert_eq!(frame.fill, t.surface_1);
             assert_eq!(
                 frame.inner_margin,
-                Margin::symmetric(SPACING_MD as i8, SPACING_SM as i8)
+                Margin::symmetric(SPACING_MD as i8, SPACING_XS as i8)
             );
         }
     }

@@ -19,7 +19,10 @@ use zeroize::Zeroizing;
 
 use crate::icons::IconKind;
 use crate::state::{ConfirmGate, ConfirmKind, Confirmed, SecretInput, Task, TaskUpdate};
-use crate::theme::{FONT_BODY, FONT_CAPTION, FONT_LABEL, FONT_MONO, FONT_SECTION, RADIUS_CARD};
+use crate::theme::{
+    FONT_BODY, FONT_CAPTION, FONT_LABEL, FONT_MONO, FONT_SECTION, RADIUS_CARD, SPACING_LG,
+    SPACING_SM, SPACING_XS,
+};
 use crate::widgets::{self, BadgeTone, ProgressState};
 
 /// 结构摘要的 UI 视图（不含任何密钥材料）。
@@ -643,7 +646,7 @@ fn kv_rows(ui: &mut egui::Ui, id: &str, rows: &[(String, String)]) {
     egui::Grid::new(id)
         .num_columns(2)
         .striped(true)
-        .spacing([16.0, 8.0])
+        .spacing([SPACING_LG, SPACING_XS])
         .show(ui, |ui| {
             for (key, value) in widgets::normalize_kv_rows(rows) {
                 ui.allocate_ui_with_layout(
@@ -721,7 +724,7 @@ pub fn ui(state: &mut OfflineWorkspace, ui: &mut egui::Ui) {
             }
         }
     });
-    ui.add_space(12.0);
+    ui.add_space(SPACING_SM);
 
     // 1. 结构查看。
     collapsible_card(
@@ -756,7 +759,7 @@ pub fn ui(state: &mut OfflineWorkspace, ui: &mut egui::Ui) {
         },
     );
 
-    ui.add_space(12.0);
+    ui.add_space(SPACING_SM);
 
     // 2. PIN 校验与提取（需要 PIN，按危险操作处理；只显示元数据）。
     collapsible_card(
@@ -804,7 +807,7 @@ pub fn ui(state: &mut OfflineWorkspace, ui: &mut egui::Ui) {
         },
     );
 
-    ui.add_space(12.0);
+    ui.add_space(SPACING_SM);
 
     // 3. 跨设备迁移（离线，不写回设备；敏感输出用危险子卡）。
     collapsible_card(
@@ -844,7 +847,7 @@ pub fn ui(state: &mut OfflineWorkspace, ui: &mut egui::Ui) {
                 .fill(t.danger_bg)
                 .stroke(egui::Stroke::new(1.0, t.danger_border))
                 .corner_radius(egui::CornerRadius::same(RADIUS_CARD))
-                .inner_margin(egui::Margin::same(12))
+                .inner_margin(egui::Margin::same(SPACING_SM as i8))
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         crate::icons::icon(ui, IconKind::WarningCircle, 14.0, t.danger);
@@ -886,7 +889,7 @@ pub fn ui(state: &mut OfflineWorkspace, ui: &mut egui::Ui) {
         },
     );
 
-    ui.add_space(12.0);
+    ui.add_space(SPACING_SM);
 
     // 4. PIN 审计：危险操作，统一用危险区样式。
     collapsible_card(

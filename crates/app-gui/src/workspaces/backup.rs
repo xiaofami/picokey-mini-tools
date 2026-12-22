@@ -14,7 +14,10 @@ use core_backup::picotool::{
 use crate::icons::IconKind;
 use crate::notifications::{NotificationRing, NotifyLevel};
 use crate::state::{ConfirmGate, ConfirmKind, Confirmed, Task, TaskUpdate};
-use crate::theme::{FONT_BODY, FONT_CAPTION, FONT_LABEL, FONT_MONO};
+use crate::theme::{
+    CONTROL_HEIGHT_STATUSBAR, FONT_BODY, FONT_CAPTION, FONT_LABEL, FONT_MONO, SPACING_LG,
+    SPACING_XS,
+};
 use crate::widgets::{self, BadgeTone, ProgressState};
 
 /// 向导模式。
@@ -542,11 +545,13 @@ fn message_tone(level: NotifyLevel) -> BadgeTone {
     }
 }
 
-/// 一条消息：徽章 20 + 8 + 文字 13，行高 26（规格 9.7）。
+/// 一条消息：徽章 18 + 8 + 文字 13，行高 24（规格 9.7）。
 fn message_row(ui: &mut egui::Ui, level: NotifyLevel, message: &str) {
     let t = widgets::current_tokens(ui);
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), CONTROL_HEIGHT_STATUSBAR),
+        egui::Sense::hover(),
+    );
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(rect)
@@ -569,7 +574,7 @@ fn result_table(ui: &mut egui::Ui, rows: &[(String, String)]) {
     egui::Grid::new("backup-results-grid")
         .num_columns(2)
         .striped(true)
-        .spacing([16.0, 8.0])
+        .spacing([SPACING_LG, SPACING_XS])
         .show(ui, |ui| {
             for (key, value) in widgets::normalize_kv_rows(rows) {
                 ui.label(

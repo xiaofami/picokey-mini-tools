@@ -141,8 +141,8 @@ pub const RADIUS_SCROLLBAR: u8 = 5;
 pub const FONT_TITLE: f32 = 20.0;
 /// app-title：侧栏品牌。
 pub const FONT_APP_TITLE: f32 = 15.0;
-/// page-title：页面大标题。
-pub const FONT_PAGE_TITLE: f32 = 22.0;
+/// page-title：页面大标题（密度收紧：22 → 20）。
+pub const FONT_PAGE_TITLE: f32 = 20.0;
 /// section-title：卡片/分区标题。
 pub const FONT_SECTION: f32 = 15.0;
 /// body：正文、表格单元格、按钮。
@@ -186,24 +186,27 @@ pub const WEIGHT_SEMIBOLD: u16 = 600;
 pub const WEIGHT_BOLD: u16 = 700;
 
 /// 控件尺寸（逻辑像素，规格第 4 节）。
-pub const CONTROL_HEIGHT: f32 = 32.0;
-pub const CONTROL_HEIGHT_SMALL: f32 = 24.0;
-pub const CONTROL_HEIGHT_INPUT: f32 = 30.0;
-pub const CONTROL_HEIGHT_ICON: f32 = 28.0;
-pub const CONTROL_HEIGHT_ICON_SMALL: f32 = 24.0;
-pub const CONTROL_HEIGHT_MENU_ITEM: f32 = 28.0;
-pub const CONTROL_HEIGHT_NAV: f32 = 34.0;
-pub const CONTROL_HEIGHT_TAB: f32 = 36.0;
-pub const CONTROL_HEIGHT_SEGMENTED: f32 = 30.0;
-pub const CONTROL_HEIGHT_SEGMENT: f32 = 26.0;
-pub const CONTROL_HEIGHT_BADGE: f32 = 20.0;
-pub const CONTROL_HEIGHT_TOOLBAR: f32 = 40.0;
-pub const CONTROL_HEIGHT_TOPBAR: f32 = 44.0;
-pub const CONTROL_HEIGHT_STATUSBAR: f32 = 26.0;
-pub const CONTROL_HEIGHT_TABLE_HEADER: f32 = 32.0;
-pub const CONTROL_HEIGHT_TABLE_ROW: f32 = 30.0;
-pub const CONTROL_HEIGHT_TABLE_ROW_BADGE: f32 = 34.0;
-pub const CONTROL_HEIGHT_COLLAPSIBLE: f32 = 36.0;
+///
+/// 密度收紧：整体按 ~20% 压缩，但保持“按钮 > 输入 > 表格行 / 徽章”的层级，
+/// 正文字号不变，因此只压缩留白与控件外框。
+pub const CONTROL_HEIGHT: f32 = 26.0;
+pub const CONTROL_HEIGHT_SMALL: f32 = 22.0;
+pub const CONTROL_HEIGHT_INPUT: f32 = 24.0;
+pub const CONTROL_HEIGHT_ICON: f32 = 24.0;
+pub const CONTROL_HEIGHT_ICON_SMALL: f32 = 22.0;
+pub const CONTROL_HEIGHT_MENU_ITEM: f32 = 24.0;
+pub const CONTROL_HEIGHT_NAV: f32 = 28.0;
+pub const CONTROL_HEIGHT_TAB: f32 = 26.0;
+pub const CONTROL_HEIGHT_SEGMENTED: f32 = 28.0;
+pub const CONTROL_HEIGHT_SEGMENT: f32 = 24.0;
+pub const CONTROL_HEIGHT_BADGE: f32 = 18.0;
+pub const CONTROL_HEIGHT_TOOLBAR: f32 = 32.0;
+pub const CONTROL_HEIGHT_TOPBAR: f32 = 36.0;
+pub const CONTROL_HEIGHT_STATUSBAR: f32 = 24.0;
+pub const CONTROL_HEIGHT_TABLE_HEADER: f32 = 26.0;
+pub const CONTROL_HEIGHT_TABLE_ROW: f32 = 24.0;
+pub const CONTROL_HEIGHT_TABLE_ROW_BADGE: f32 = 28.0;
+pub const CONTROL_HEIGHT_COLLAPSIBLE: f32 = 30.0;
 pub const CHECKBOX_SIZE: f32 = 16.0;
 pub const PROGRESS_HEIGHT: f32 = 6.0;
 pub const SCROLLBAR_WIDTH: f32 = 10.0;
@@ -764,12 +767,13 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     ctx.set_visuals_of(egui_theme, visuals);
 
     ctx.style_mut_of(egui_theme, |style| {
-        // 留白（4px 节奏）：全局间距放到 12，按钮 16×8，窗口边距 20，让界面更有呼吸感。
-        style.spacing.item_spacing = egui::vec2(SPACING_MD, SPACING_MD);
-        style.spacing.button_padding = egui::vec2(SPACING_LG, SPACING_SM);
+        // 留白（4px 节奏）：全局间距 8×5，按钮 10×5，窗口边距 12，
+        // 密度收紧后仍保留 4px 基准的分层。
+        style.spacing.item_spacing = egui::vec2(SPACING_SM, 5.0);
+        style.spacing.button_padding = egui::vec2(10.0, 5.0);
         style.spacing.interact_size.y = CONTROL_HEIGHT_INPUT;
-        style.spacing.window_margin = egui::Margin::same(SPACING_2XL as i8);
-        style.spacing.menu_margin = egui::Margin::same(SPACING_SM as i8);
+        style.spacing.window_margin = egui::Margin::same(SPACING_MD as i8);
+        style.spacing.menu_margin = egui::Margin::same(6);
         style.spacing.indent = SPACING_LG;
         style.spacing.icon_width = CHECKBOX_SIZE;
         style.spacing.icon_width_inner = 12.0;
@@ -1269,7 +1273,7 @@ mod tests {
                 FONT_METRIC,
                 FONT_NAV,
             ],
-            [22.0, 15.0, 15.0, 13.0, 12.5, 11.5, 10.5, 12.0, 30.0, 24.0, 13.0]
+            [20.0, 15.0, 15.0, 13.0, 12.5, 11.5, 10.5, 12.0, 30.0, 24.0, 13.0]
         );
         // 层级必须严格递减：页面标题 > 分区 > 正文 > 等宽 > 说明 > 分组。
         let scale = [
@@ -1330,8 +1334,8 @@ mod tests {
                 CONTROL_HEIGHT_COLLAPSIBLE,
             ],
             [
-                32.0, 24.0, 30.0, 28.0, 24.0, 28.0, 34.0, 36.0, 30.0, 26.0, 20.0, 40.0, 44.0, 26.0,
-                32.0, 30.0, 34.0, 36.0,
+                26.0, 22.0, 24.0, 24.0, 22.0, 24.0, 28.0, 26.0, 28.0, 24.0, 18.0, 32.0, 36.0, 24.0,
+                26.0, 24.0, 28.0, 30.0,
             ]
         );
         assert_eq!(CHECKBOX_SIZE, 16.0);
@@ -1521,11 +1525,11 @@ mod tests {
         let style = ctx.style_of(egui::Theme::Dark);
         let spacing = &style.spacing;
 
-        assert_eq!(spacing.item_spacing, egui::vec2(12.0, 12.0));
-        assert_eq!(spacing.button_padding, egui::vec2(16.0, 8.0));
+        assert_eq!(spacing.item_spacing, egui::vec2(8.0, 5.0));
+        assert_eq!(spacing.button_padding, egui::vec2(10.0, 5.0));
         assert_eq!(spacing.interact_size.y, CONTROL_HEIGHT_INPUT);
-        assert_eq!(spacing.window_margin, egui::Margin::same(20));
-        assert_eq!(spacing.menu_margin, egui::Margin::same(8));
+        assert_eq!(spacing.window_margin, egui::Margin::same(12));
+        assert_eq!(spacing.menu_margin, egui::Margin::same(6));
         assert_eq!(spacing.indent, SPACING_LG);
         assert_eq!(spacing.icon_width, CHECKBOX_SIZE);
         assert_eq!(spacing.icon_spacing, SPACING_SM);

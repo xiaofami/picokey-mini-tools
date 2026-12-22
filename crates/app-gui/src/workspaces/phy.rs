@@ -261,14 +261,14 @@ pub fn ui(state: &mut PhyWorkspace, backend: &mut dyn PhyBackend, ui: &mut egui:
 
     // 字段卡：TLV 字段表（字段 / 值 hex mono / 说明）。
     if let Some(description) = &state.description {
-        ui.add_space(SPACING_MD);
+        ui.add_space(SPACING_SM);
         widgets::card_icon(ui, "phy-fields", IconKind::Led, "EF_PHY 字段", |ui| {
             field_table(ui, description);
         });
     }
 
     // 修改字段卡：数值行 / 下拉行 / 动作行。
-    ui.add_space(SPACING_MD);
+    ui.add_space(SPACING_SM);
     widgets::card_icon(ui, "phy-edit", IconKind::Led, "修改字段", |ui| {
         let mut errors = Vec::new();
         ui.horizontal_wrapped(|ui| {
@@ -320,7 +320,7 @@ pub fn ui(state: &mut PhyWorkspace, backend: &mut dyn PhyBackend, ui: &mut egui:
     });
 
     // 设备控制卡：重启 / BOOTSEL（强确认）。
-    ui.add_space(SPACING_MD);
+    ui.add_space(SPACING_SM);
     widgets::card_icon(ui, "phy-control", IconKind::Device, "设备控制", |ui| {
         ui.horizontal_wrapped(|ui| {
             if widgets::button_secondary(ui, "重启设备").clicked() {

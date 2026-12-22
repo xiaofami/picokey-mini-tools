@@ -15,9 +15,7 @@ use zeroize::Zeroizing;
 
 use crate::icons::IconKind;
 use crate::state::{Clock, ConfirmGate, ConfirmKind, Confirmed, SecretInput};
-use crate::theme::{
-    FONT_BODY, FONT_CAPTION, FONT_LABEL, FONT_MONO_LG, SPACING_MD, SPACING_SM, SPACING_XS,
-};
+use crate::theme::{FONT_BODY, FONT_CAPTION, FONT_LABEL, FONT_MONO_LG, SPACING_SM, SPACING_XS};
 use crate::widgets;
 
 /// 最近生成的验证码（仅内存；`Debug` 隐藏验证码）。
@@ -549,7 +547,7 @@ pub fn ui<C: CcidCard>(
         }
     });
 
-    ui.add_space(SPACING_MD);
+    ui.add_space(SPACING_SM);
     ui.separator();
 
     // 账户列表：批量生成只覆盖 TOTP。
@@ -659,7 +657,7 @@ pub fn ui<C: CcidCard>(
         caption(ui, PERIOD_HINT);
     });
 
-    ui.add_space(SPACING_MD);
+    ui.add_space(SPACING_SM);
     ui.separator();
     widgets::section_header_icon(ui, IconKind::Plus, "新增账户", "");
     ui.add_space(SPACING_SM);
@@ -711,7 +709,7 @@ pub fn ui<C: CcidCard>(
         }
     });
 
-    ui.add_space(SPACING_MD);
+    ui.add_space(SPACING_SM);
     ui.separator();
     widgets::section_header_icon(ui, IconKind::Passkey, "重命名", "");
     ui.add_space(SPACING_SM);
@@ -725,7 +723,7 @@ pub fn ui<C: CcidCard>(
         }
     });
 
-    ui.add_space(SPACING_MD);
+    ui.add_space(SPACING_SM);
     ui.separator();
     widgets::section_header_icon(ui, IconKind::Lock, "access code 管理", "");
     ui.add_space(SPACING_SM);
@@ -762,7 +760,7 @@ pub fn ui<C: CcidCard>(
         }
     });
 
-    ui.add_space(SPACING_MD);
+    ui.add_space(SPACING_SM);
     widgets::danger_card(ui, "oath-danger", "危险操作", |ui| {
         ui.label("清空会删除设备上的全部 OATH 账户，且不可撤销。");
         caption(ui, "操作需要输入 RESET 强确认。");

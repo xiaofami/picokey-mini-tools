@@ -1,9 +1,7 @@
 //! 帮助 / 关于工作区：快捷键、工作区说明、版本与构建信息、安全须知。
 
 use crate::icons::IconKind;
-use crate::theme::{
-    FONT_BODY, FONT_CAPTION, SPACING_LG, SPACING_MD, SPACING_SM, SPACING_XL, SPACING_XS,
-};
+use crate::theme::{FONT_BODY, FONT_CAPTION, SPACING_LG, SPACING_SM, SPACING_XS};
 use crate::widgets;
 
 /// 一个帮助区块。
@@ -146,7 +144,7 @@ pub fn ui(ui: &mut egui::Ui) {
             for (column, cards) in columns.iter_mut().zip(layout) {
                 for (index, card) in cards.iter().enumerate() {
                     if index > 0 {
-                        column.add_space(SPACING_MD);
+                        column.add_space(SPACING_SM);
                     }
                     help_card(*card, column);
                 }
@@ -155,12 +153,12 @@ pub fn ui(ui: &mut egui::Ui) {
     } else {
         for (index, card) in HelpCard::ALL.iter().enumerate() {
             if index > 0 {
-                ui.add_space(SPACING_MD);
+                ui.add_space(SPACING_SM);
             }
             help_card(*card, ui);
         }
     }
-    ui.add_space(SPACING_XL);
+    ui.add_space(SPACING_LG);
 }
 
 /// 按卡片类型渲染；每张卡片都撑满所在列宽。
@@ -224,7 +222,7 @@ fn section_card(ui: &mut egui::Ui, section: &HelpSection, mono_keys: bool) {
         egui::Grid::new(format!("help-{}", section.title))
             .num_columns(2)
             .striped(true)
-            .spacing([SPACING_LG, SPACING_SM])
+            .spacing([SPACING_LG, SPACING_XS])
             .max_col_width(max_width)
             .show(ui, |ui| {
                 for (key, value) in &section.items {

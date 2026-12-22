@@ -84,11 +84,13 @@ fn filter_id() -> egui::Id {
     egui::Id::unique("log-filter")
 }
 
-/// 日志行（规格 9.9）：行高 26 = 徽章 20 + 8 + 消息 12.5（mono）。
+/// 日志行（规格 9.9）：行高 24 = 徽章 18 + 8 + 消息 12.5（mono）。
 fn log_row(ui: &mut egui::Ui, item: &Notification) {
     let t = widgets::current_tokens(ui);
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), crate::theme::CONTROL_HEIGHT_STATUSBAR),
+        egui::Sense::hover(),
+    );
     if response.hovered() {
         ui.painter().rect_filled(
             rect,

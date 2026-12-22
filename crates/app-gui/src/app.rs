@@ -380,12 +380,12 @@ pub fn last_nav_item_range(total_height: f32, footer_height: f32) -> Option<(f32
     Some((nav_height - widgets::NAV_ITEM_HEIGHT, nav_height))
 }
 
-/// 导航分组之间的留白：紧凑模式 12（并画极细分隔线），完整模式 16。
+/// 导航分组之间的留白：紧凑模式 8（并画极细分隔线），完整模式 12。
 pub fn nav_group_gap(compact: bool) -> f32 {
     if compact {
-        SPACING_MD
+        SPACING_SM
     } else {
-        SPACING_LG
+        SPACING_MD
     }
 }
 
@@ -893,7 +893,7 @@ impl PicoKeyApp {
         ui.separator();
         ui.add_space(section_gap);
 
-        // 分组导航：完整模式行高 34、组间 16；紧凑/窄侧栏行高更紧，
+        // 分组导航：完整模式行高 28、组间 12；紧凑/窄侧栏行高更紧，
         // 并用极细分隔线保留分组语义。
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -1164,9 +1164,9 @@ impl PicoKeyApp {
                 }
             });
         });
-        ui.add_space(SPACING_LG);
+        ui.add_space(SPACING_SM);
         ui.separator();
-        ui.add_space(SPACING_LG);
+        ui.add_space(SPACING_MD);
 
         // 指标卡网格：≥880 四列 × 1 行，否则 2×2（规格 6.14 / 9.1）。
         let summary = self.overview_summary();
@@ -1174,7 +1174,7 @@ impl PicoKeyApp {
         let columns = widgets::metric_grid_columns(ui.available_width());
         for (index, row) in cards.chunks(columns).enumerate() {
             if index > 0 {
-                ui.add_space(SPACING_MD);
+                ui.add_space(SPACING_SM);
             }
             ui.columns(row.len(), |cols| {
                 for (col, card) in cols.iter_mut().zip(row) {
@@ -1189,7 +1189,7 @@ impl PicoKeyApp {
             self.workspaces.device_info.info.as_ref(),
         );
         if !overview.is_empty() {
-            ui.add_space(SPACING_LG);
+            ui.add_space(SPACING_MD);
             widgets::card_icon(
                 ui,
                 "device-overview",
@@ -1198,7 +1198,7 @@ impl PicoKeyApp {
                 |ui| {
                     egui::Grid::new("device-overview-grid")
                         .num_columns(2)
-                        .spacing([SPACING_XL, SPACING_SM])
+                        .spacing([SPACING_LG, SPACING_XS])
                         .show(ui, |ui| {
                             for (key, value) in overview.info_rows() {
                                 ui.label(
@@ -1268,7 +1268,7 @@ impl PicoKeyApp {
             );
         }
 
-        ui.add_space(SPACING_2XL);
+        ui.add_space(SPACING_LG);
         widgets::section_header_icon(ui, IconKind::ChevronRight, "快捷操作", "跳转到常用页面");
         ui.add_space(SPACING_SM);
         ui.horizontal_wrapped(|ui| {
@@ -1288,7 +1288,7 @@ impl PicoKeyApp {
             }
         });
 
-        ui.add_space(SPACING_2XL);
+        ui.add_space(SPACING_LG);
         widgets::section_header_icon(
             ui,
             IconKind::Search,
@@ -1299,7 +1299,7 @@ impl PicoKeyApp {
         let rows = self.state.dashboard.rows();
         widgets::probe_table(ui, &rows);
 
-        ui.add_space(SPACING_2XL);
+        ui.add_space(SPACING_LG);
         widgets::section_header_icon(ui, IconKind::Usb, "设备后端", "启动时接线结果");
         ui.add_space(SPACING_SM);
         let backends = self.deps.backend_rows();
@@ -1309,7 +1309,7 @@ impl PicoKeyApp {
             .collect();
         widgets::probe_table(ui, &backend_rows);
 
-        ui.add_space(SPACING_2XL);
+        ui.add_space(SPACING_LG);
         widgets::section_header_icon(
             ui,
             IconKind::Log,
@@ -1337,7 +1337,7 @@ impl PicoKeyApp {
                 widgets::notification_row(ui, notification);
             }
         }
-        ui.add_space(SPACING_XL);
+        ui.add_space(SPACING_LG);
     }
 
     /// 仪表盘指标卡：左侧语义色圆底图标，右侧标题 + 大数值 + 说明小字。
@@ -1712,9 +1712,9 @@ mod tests {
 
     #[test]
     fn nav_geometry_matches_spec() {
-        assert_eq!(widgets::NAV_ITEM_HEIGHT, 34.0);
+        assert_eq!(widgets::NAV_ITEM_HEIGHT, 28.0);
         assert_eq!(widgets::NAV_ICON_SIZE, 16.0);
-        assert_eq!(theme::CONTROL_HEIGHT_NAV, 34.0);
+        assert_eq!(theme::CONTROL_HEIGHT_NAV, 28.0);
         assert_eq!(NAV_GROUPS.len(), 6);
         let titles: Vec<_> = NAV_GROUPS.iter().map(|group| group.title).collect();
         assert_eq!(
@@ -1798,8 +1798,8 @@ mod tests {
 
     #[test]
     fn nav_group_gap_tightens_in_compact_mode() {
-        assert_eq!(nav_group_gap(true), SPACING_MD);
-        assert_eq!(nav_group_gap(false), SPACING_LG);
+        assert_eq!(nav_group_gap(true), SPACING_SM);
+        assert_eq!(nav_group_gap(false), SPACING_MD);
         assert!(nav_group_gap(true) < nav_group_gap(false));
     }
 
@@ -2238,8 +2238,8 @@ mod tests {
     const CARD_MIN_WIDTH: f32 = 140.0;
     /// 卡片最小高度：排除工具条、按钮等单行控件。
     const CARD_MIN_HEIGHT: f32 = 36.0;
-    /// 卡片高度相对内容高度允许的余量：2×16 内边距 + 2px 描边/舍入。
-    const CARD_CONTENT_SLACK: f32 = 2.0 * SPACING_LG + 2.0;
+    /// 卡片高度相对内容高度允许的余量：2×卡片内边距 + 2px 描边/舍入。
+    const CARD_CONTENT_SLACK: f32 = 2.0 * widgets::CARD_PADDING + 2.0;
 
     fn viewport_rect(width: f32, height: f32) -> egui::Rect {
         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))

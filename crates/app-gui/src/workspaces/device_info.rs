@@ -10,7 +10,7 @@ use core_ctap::{AuthenticatorInfo, CoseAlgorithm, Device, DeviceDescriptor, PinR
 use egui::RichText;
 
 use crate::icons::IconKind;
-use crate::theme::{FONT_BODY, FONT_CAPTION, SPACING_MD, SPACING_SM, SPACING_XS};
+use crate::theme::{FONT_BODY, FONT_CAPTION, SPACING_SM, SPACING_XS};
 use crate::widgets::{self, BadgeTone};
 
 /// 缺失值的统一占位文本（与 [`widgets::EMPTY_VALUE_PLACEHOLDER`] 一致）。
@@ -614,7 +614,7 @@ fn summary_card(state: &DeviceInfoState, ui: &mut egui::Ui) {
         "关键摘要",
         |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(SPACING_MD, SPACING_SM);
+                ui.spacing_mut().item_spacing = egui::vec2(SPACING_SM, SPACING_XS);
                 for (key, value) in state.summary_rows() {
                     let response = summary_chip(ui, &key, &value);
                     if key == AAGUID_KEY {
@@ -686,13 +686,13 @@ fn section_card(state: &mut DeviceInfoState, ui: &mut egui::Ui, section: &InfoSe
                 if widgets::button_ghost(ui, label).clicked() {
                     toggle = true;
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    widgets::badge(
-                        ui,
-                        &format!("{} 项", section.rows.len()),
-                        BadgeTone::Neutral,
-                    );
-                });
+                ui.add_space(SPACING_XS);
+                // 徽章紧跟按钮左对齐：右对齐布局在窄列里会把徽章推到卡片边界外。
+                widgets::badge(
+                    ui,
+                    &format!("{} 项", section.rows.len()),
+                    BadgeTone::Neutral,
+                );
             });
             if open {
                 ui.add_space(SPACING_XS);
@@ -775,7 +775,7 @@ pub fn ui(state: &mut DeviceInfoState, device: &mut dyn Device, ui: &mut egui::U
         ui.label(RichText::new(&state.status).size(FONT_CAPTION).color(color));
     }
 
-    ui.add_space(SPACING_MD);
+    ui.add_space(SPACING_SM);
     let sections = state.sections();
     // 六组折叠卡按可用宽度排成 1/2/3 列，窄列内键值自动换行。
     let column_count = info_card_columns(ui.available_width());
@@ -785,14 +785,14 @@ pub fn ui(state: &mut DeviceInfoState, device: &mut dyn Device, ui: &mut egui::U
             for (column, chunk) in columns.iter_mut().zip(sections.chunks(split)) {
                 for section in chunk {
                     section_card(state, column, section);
-                    column.add_space(SPACING_MD);
+                    column.add_space(SPACING_SM);
                 }
             }
         });
     } else {
         for section in &sections {
             section_card(state, ui, section);
-            ui.add_space(SPACING_MD);
+            ui.add_space(SPACING_SM);
         }
     }
 }

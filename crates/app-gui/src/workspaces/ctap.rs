@@ -1302,7 +1302,7 @@ fn pin_status_card(state: &CtapWorkspace, ui: &mut egui::Ui) {
                 crate::widgets::badge_dot(ui, "请先刷新设备信息", BadgeTone::Info);
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(SPACING_XS);
         let rows = pin_status_rows(state.info.as_ref(), state.retries);
         crate::widgets::kv_grid(ui, "ctap-pin-status-grid", &rows);
     });
@@ -1360,7 +1360,7 @@ fn pin_form_card(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut eg
             crate::widgets::card_icon(ui, "ctap-pin-change", IconKind::Lock, "修改 PIN", |ui| {
                 fill_column(ui);
                 ui.scope(|ui| {
-                    ui.spacing_mut().item_spacing.y = 10.0;
+                    ui.spacing_mut().item_spacing.y = SPACING_SM;
                     pin_secret_field(ui, "当前 PIN", &mut state.pin, "当前 PIN");
                     pin_secret_field(ui, "新 PIN", &mut state.new_pin, "新 PIN");
                     pin_secret_field(ui, "确认新 PIN", &mut state.confirm_pin, "再次输入新 PIN");
@@ -1378,7 +1378,7 @@ fn pin_form_card(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut eg
             crate::widgets::card_icon(ui, "ctap-pin-set", IconKind::Lock, "设置 PIN", |ui| {
                 fill_column(ui);
                 ui.scope(|ui| {
-                    ui.spacing_mut().item_spacing.y = 10.0;
+                    ui.spacing_mut().item_spacing.y = SPACING_SM;
                     pin_secret_field(ui, "新 PIN", &mut state.new_pin, "新 PIN");
                     pin_secret_field(ui, "确认 PIN", &mut state.confirm_pin, "再次输入 PIN");
                 });
@@ -1410,7 +1410,7 @@ fn pin_side_panel(state: &CtapWorkspace, ui: &mut egui::Ui) {
                     crate::widgets::badge_dot(ui, &text, tone);
                 }
             });
-            ui.add_space(6.0);
+            ui.add_space(SPACING_XS);
             let t = crate::widgets::current_tokens(ui);
             ui.add(
                 egui::Label::new(
@@ -1614,7 +1614,7 @@ pub fn ui_passkey(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut e
         }
     });
 
-    ui.add_space(6.0);
+    ui.add_space(SPACING_XS);
     if let Some(metadata) = state.metadata {
         ui.horizontal_wrapped(|ui| {
             crate::widgets::badge_dot(ui, &metadata_summary(&metadata), BadgeTone::Info);
@@ -1636,7 +1636,7 @@ pub fn ui_passkey(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut e
     ui_passkey_export(state, ui);
 
     if !state.status.is_empty() {
-        ui.add_space(6.0);
+        ui.add_space(SPACING_XS);
         ui.label(&state.status);
     }
 
@@ -1695,7 +1695,7 @@ fn ui_passkey_tree(state: &mut CtapWorkspace, ui: &mut egui::Ui) {
             let row = &state.resident[index];
             let selected = state.selected == Some(index);
             ui.horizontal(|ui| {
-                ui.add_space(16.0);
+                ui.add_space(SPACING_MD);
                 let label = format!("{} · {}", row.user_label(), row.short_id());
                 if ui.selectable_label(selected, label).clicked() {
                     clicked_row = Some(index);
@@ -1926,7 +1926,6 @@ fn ui_passkey_export(state: &mut CtapWorkspace, ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::SPACING_LG;
     use core_ctap::{sample_resident, CtapError, FakeCall, FakeDevice, ResidentRp};
 
     /// 统计 FakeDevice 记录的某类调用次数（调用日志不含敏感内容）。
@@ -2410,8 +2409,10 @@ mod tests {
         let badges = policy_badges(Some(&info));
 
         // 右栏 280 减去卡片内边距、徽章胶囊内边距、圆点与间距 = 文本预算。
-        let chrome =
-            2.0 * SPACING_LG + 2.0 * SPACING_SM + crate::widgets::BADGE_DOT_DIAMETER + SPACING_XS;
+        let chrome = 2.0 * crate::widgets::CARD_PADDING
+            + 2.0 * crate::widgets::BADGE_PADDING_X
+            + crate::widgets::BADGE_DOT_DIAMETER
+            + SPACING_XS;
         let budget = PIN_RIGHT_COLUMN_MIN_WIDTH - chrome;
         assert!(budget > 0.0);
 
