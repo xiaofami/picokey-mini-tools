@@ -139,7 +139,12 @@ pub fn badge(ui: &mut egui::Ui, text: &str, tone: BadgeTone) {
     let fg = badge_fg(tone, t);
     badge_frame(t, tone).show(ui, |ui| {
         ui.set_min_height(CONTROL_HEIGHT_BADGE - 2.0 * 2.0);
-        ui.label(RichText::new(text).size(FONT_CAPTION).strong().color(fg));
+        // 徽章是不可分割的单元：禁止文字换行，容器过窄时由调用方整体换行，
+        // 否则会被压缩成逐字竖排。
+        ui.add(
+            egui::Label::new(RichText::new(text).size(FONT_CAPTION).strong().color(fg))
+                .wrap_mode(egui::TextWrapMode::Extend),
+        );
     });
 }
 
@@ -154,7 +159,10 @@ pub fn badge_outline(ui: &mut egui::Ui, text: &str, tone: BadgeTone) {
         .inner_margin(Margin::symmetric(SPACING_SM as i8, 2))
         .show(ui, |ui| {
             ui.set_min_height(CONTROL_HEIGHT_BADGE - 2.0 * 2.0);
-            ui.label(RichText::new(text).size(FONT_CAPTION).strong().color(fg));
+            ui.add(
+                egui::Label::new(RichText::new(text).size(FONT_CAPTION).strong().color(fg))
+                    .wrap_mode(egui::TextWrapMode::Extend),
+            );
         });
 }
 
@@ -654,7 +662,10 @@ pub fn badge_dot(ui: &mut egui::Ui, text: &str, tone: BadgeTone) {
             );
             ui.painter()
                 .circle_filled(rect.center(), BADGE_DOT_DIAMETER / 2.0, fg);
-            ui.label(RichText::new(text).size(FONT_CAPTION).strong().color(fg));
+            ui.add(
+                egui::Label::new(RichText::new(text).size(FONT_CAPTION).strong().color(fg))
+                    .wrap_mode(egui::TextWrapMode::Extend),
+            );
         });
     });
 }
@@ -3075,6 +3086,32 @@ mod tests {
             .into_iter()
             .map(|clipped| clipped.shape)
             .collect()
+    }
+
+    #[test]
+    fn badges_never_wrap_into_vertical_text() {
+        // 窄容器（60px）里放一个长文本徽章：文字必须保持单行（不逐字竖排）。
+        let shapes = render_shapes(|ui| {
+            ui.set_max_width(60.0);
+            badge(ui, "minPinLength", BadgeTone::Neutral);
+        });
+        let texts: Vec<_> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert!(!texts.is_empty(), "没有渲染出徽章文本");
+        for text in texts {
+            let rect = text.visual_bounding_rect();
+            // 单行行高远小于“每字一行”的竖直文本高度。
+            assert!(
+                rect.height() <= FONT_CAPTION * 2.0,
+                "徽章文本被换行成竖排：高度 {:.1}",
+                rect.height()
+            );
+        }
     }
 
     #[test]
