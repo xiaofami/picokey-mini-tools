@@ -93,19 +93,25 @@ impl Default for DashboardSnapshot {
 /// 摘要尚未加载时的占位数值。
 pub const METRIC_PLACEHOLDER: &str = "—";
 
+/// 指标卡语义色调：与徽章共用同一套语义色（成功/警告/危险/中性/信息）。
+pub type BadgeOrMetricTone = BadgeTone;
+
 /// 仪表盘指标卡（纯数据，便于测试值与色调）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MetricCard {
     pub title: String,
     pub value: String,
+    /// 补充说明（tooltip 或次级提示）。
     pub hint: String,
-    pub tone: BadgeTone,
+    /// 一行说明小字（如“已连接 FIDO HID 设备”“未读取”）。
+    pub detail: String,
+    pub tone: BadgeOrMetricTone,
     /// 指标语义图标（设备/锁/OATH 时钟/钥匙）。
     pub icon: IconKind,
 }
 
 /// 来自各工作区的只读摘要：`None` 表示尚未读取，指标卡显示占位。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OverviewSummary {
     /// PIN 是否已设置。
     pub pin_set: Option<bool>,
@@ -115,63 +121,129 @@ pub struct OverviewSummary {
     pub oath_accounts: Option<usize>,
     /// resident 凭据数。
     pub resident_credentials: Option<usize>,
+    /// 设备固件短版本（如 `8.2.0`）；未读取为 `None`。
+    pub firmware: Option<String>,
+    /// AAGUID 短值（前 8 个字符 + 省略号）；未读取为 `None`。
+    pub aaguid: Option<String>,
+    /// PIN / 设备信息读取失败时的中文原因。
+    pub pin_note: Option<String>,
+}
+
+/// 固件短版本：`major.minor.0`（如 `0x0802` → `8.2.0`）。
+pub fn short_firmware(version: Option<u32>) -> Option<String> {
+    version.map(|v| format!("{}.{}.0", v >> 8, v & 0xFF))
+}
+
+/// AAGUID 短值：前 8 个字符 + 省略号（不超过 8 字符则原样）。
+pub fn short_aaguid(aaguid_hex: &str) -> String {
+    if aaguid_hex.chars().count() > 8 {
+        let head: String = aaguid_hex.chars().take(8).collect();
+        format!("{head}…")
+    } else {
+        aaguid_hex.to_owned()
+    }
 }
 
 /// 概览指标卡：设备连接、PIN 状态、OATH 账户、resident 凭据。
 pub fn overview_cards(snapshot: &DashboardSnapshot, summary: &OverviewSummary) -> Vec<MetricCard> {
     vec![
-        device_metric(&snapshot.device),
+        device_metric(&snapshot.device, summary),
         pin_metric(summary),
         oath_metric(summary),
         resident_metric(summary),
     ]
 }
 
-fn device_metric(status: &ProbeStatus) -> MetricCard {
-    let (value, tone) = match status {
-        ProbeStatus::Ok(_) => ("已连接", BadgeTone::Success),
-        ProbeStatus::Unavailable(_) => ("未连接", BadgeTone::Neutral),
-        ProbeStatus::Error(_) => ("探测失败", BadgeTone::Danger),
+/// 设备摘要文本：固件版本 + AAGUID 短值（有哪项显示哪项）。
+pub fn device_summary_text(summary: &OverviewSummary) -> Option<String> {
+    match (&summary.firmware, &summary.aaguid) {
+        (Some(firmware), Some(aaguid)) => Some(format!("固件 {firmware} · AAGUID {aaguid}")),
+        (Some(firmware), None) => Some(format!("固件 {firmware}")),
+        (None, Some(aaguid)) => Some(format!("AAGUID {aaguid}")),
+        (None, None) => None,
+    }
+}
+
+fn device_metric(status: &ProbeStatus, summary: &OverviewSummary) -> MetricCard {
+    let (value, tone, detail) = match status {
+        ProbeStatus::Ok(_) => ("已连接", BadgeOrMetricTone::Success, "已连接 FIDO HID 设备"),
+        ProbeStatus::Unavailable(_) => ("未连接", BadgeOrMetricTone::Neutral, "未检测到设备"),
+        ProbeStatus::Error(_) => ("探测失败", BadgeOrMetricTone::Danger, "后端探测异常"),
     };
     MetricCard {
         title: "设备连接".to_owned(),
         value: value.to_owned(),
-        hint: status.message().to_owned(),
+        hint: device_summary_text(summary).unwrap_or_else(|| status.message().to_owned()),
+        detail: detail.to_owned(),
         tone,
         icon: IconKind::Device,
     }
 }
 
 fn pin_metric(summary: &OverviewSummary) -> MetricCard {
-    let (value, hint, tone) = match (summary.pin_set, summary.pin_retries) {
+    let (value, detail, hint, tone) = match (summary.pin_set, summary.pin_retries) {
         (Some(true), Some(0)) => (
             "已锁定",
-            "剩余重试 0 次：请断电重启（power cycle）后再试",
-            BadgeTone::Danger,
+            "剩余重试 0 次".to_owned(),
+            "请断电重启（power cycle）后再试".to_owned(),
+            BadgeOrMetricTone::Danger,
         ),
-        (Some(false), _) => ("未设置", "可在“安全与配置”中设置 PIN", BadgeTone::Warning),
+        (Some(false), _) => (
+            "未设置",
+            "尚未设置 PIN".to_owned(),
+            "可在“安全与配置”中设置 PIN".to_owned(),
+            BadgeOrMetricTone::Warning,
+        ),
         (Some(true), Some(retries)) => (
             "已设置",
+            format!("剩余重试 {retries} 次"),
             if retries <= 3 {
-                "剩余重试次数偏低"
+                "剩余重试次数偏低".to_owned()
             } else {
-                "PIN 状态正常"
+                "PIN 状态正常".to_owned()
             },
             if retries <= 3 {
-                BadgeTone::Warning
+                BadgeOrMetricTone::Warning
             } else {
-                BadgeTone::Success
+                BadgeOrMetricTone::Success
             },
         ),
-        (Some(true), None) => ("已设置", "剩余重试次数未知", BadgeTone::Success),
-        (None, Some(0)) => ("未知", "剩余重试 0 次", BadgeTone::Danger),
-        (None, Some(_)) => ("未知", "尚未读取 PIN 状态", BadgeTone::Neutral),
-        (None, None) => ("未知", "尚未读取设备信息", BadgeTone::Neutral),
+        (Some(true), None) => (
+            "已设置",
+            "剩余重试未知".to_owned(),
+            "PIN 已设置".to_owned(),
+            BadgeOrMetricTone::Success,
+        ),
+        (None, Some(0)) => (
+            "未知",
+            "剩余重试 0 次".to_owned(),
+            "PIN 可能已锁定，请谨慎尝试".to_owned(),
+            BadgeOrMetricTone::Danger,
+        ),
+        (None, Some(retries)) => (
+            "未知",
+            format!("剩余重试 {retries} 次"),
+            "尚未读取 PIN 设置状态".to_owned(),
+            BadgeOrMetricTone::Neutral,
+        ),
+        (None, None) => (
+            "未知",
+            summary
+                .pin_note
+                .clone()
+                .unwrap_or_else(|| "未读取".to_owned()),
+            summary
+                .pin_note
+                .clone()
+                .unwrap_or_else(|| "尚未读取设备信息".to_owned()),
+            BadgeOrMetricTone::Neutral,
+        ),
     };
     MetricCard {
         title: "PIN 状态".to_owned(),
         value: value.to_owned(),
-        hint: hint.to_owned(),
+        hint,
+        detail,
         tone,
         icon: IconKind::Lock,
     }
@@ -182,15 +254,17 @@ fn oath_metric(summary: &OverviewSummary) -> MetricCard {
         Some(count) => MetricCard {
             title: "OATH 账户".to_owned(),
             value: format!("{count} 个"),
-            hint: "TOTP / HOTP 账户".to_owned(),
-            tone: BadgeTone::Info,
+            hint: "已从 OATH 卡读取".to_owned(),
+            detail: "TOTP / HOTP 账户".to_owned(),
+            tone: BadgeOrMetricTone::Info,
             icon: IconKind::Oath,
         },
         None => MetricCard {
             title: "OATH 账户".to_owned(),
             value: METRIC_PLACEHOLDER.to_owned(),
             hint: "进入 OATH 页后加载".to_owned(),
-            tone: BadgeTone::Neutral,
+            detail: "未加载".to_owned(),
+            tone: BadgeOrMetricTone::Neutral,
             icon: IconKind::Oath,
         },
     }
@@ -202,14 +276,16 @@ fn resident_metric(summary: &OverviewSummary) -> MetricCard {
             title: "resident 凭据".to_owned(),
             value: format!("{count} 条"),
             hint: "Passkey 页加载后更新".to_owned(),
-            tone: BadgeTone::Info,
+            detail: "已读取 resident 凭据".to_owned(),
+            tone: BadgeOrMetricTone::Info,
             icon: IconKind::Passkey,
         },
         None => MetricCard {
             title: "resident 凭据".to_owned(),
             value: METRIC_PLACEHOLDER.to_owned(),
             hint: "进入 Passkey 页后加载".to_owned(),
-            tone: BadgeTone::Neutral,
+            detail: "未加载".to_owned(),
+            tone: BadgeOrMetricTone::Neutral,
             icon: IconKind::Passkey,
         },
     }
@@ -375,6 +451,7 @@ mod tests {
             pin_retries: Some(0),
             oath_accounts: Some(3),
             resident_credentials: Some(2),
+            ..OverviewSummary::default()
         };
         let cards = overview_cards(&all_ok_snapshot(), &summary);
         assert_eq!(cards[0].icon, IconKind::Device);
@@ -390,6 +467,7 @@ mod tests {
             pin_retries: Some(5),
             oath_accounts: Some(3),
             resident_credentials: Some(2),
+            ..OverviewSummary::default()
         };
         let cards = overview_cards(&all_ok_snapshot(), &summary);
         assert_eq!(cards[0].value, "已连接");
@@ -447,5 +525,107 @@ mod tests {
         assert_eq!(cards[0].value, "探测失败");
         assert_eq!(cards[0].tone, BadgeTone::Danger);
         assert_eq!(cards[0].hint, "权限不足");
+    }
+
+    #[test]
+    fn device_metric_tones_cover_three_probe_states() {
+        let ok = DashboardSnapshot {
+            device: ProbeStatus::ok("已连接"),
+            ..DashboardSnapshot::default()
+        };
+        let unavailable = DashboardSnapshot::default();
+        let error = DashboardSnapshot {
+            device: ProbeStatus::error("坏了"),
+            ..DashboardSnapshot::default()
+        };
+        let tone = |snapshot: &DashboardSnapshot| {
+            overview_cards(snapshot, &OverviewSummary::default())[0].tone
+        };
+        assert_eq!(tone(&ok), BadgeOrMetricTone::Success);
+        assert_eq!(tone(&unavailable), BadgeOrMetricTone::Neutral);
+        assert_eq!(tone(&error), BadgeOrMetricTone::Danger);
+        assert_eq!(
+            overview_cards(&unavailable, &OverviewSummary::default())[0].detail,
+            "未检测到设备"
+        );
+    }
+
+    #[test]
+    fn overview_fields_feed_device_card() {
+        let summary = OverviewSummary {
+            firmware: Some("8.2.0".to_owned()),
+            aaguid: Some("01234567…".to_owned()),
+            ..OverviewSummary::default()
+        };
+        let card = &overview_cards(&all_ok_snapshot(), &summary)[0];
+        assert!(card.hint.contains("固件 8.2.0"));
+        assert!(card.hint.contains("AAGUID 01234567…"));
+
+        // 只有一项时也只显示该项。
+        let firmware_only = OverviewSummary {
+            firmware: Some("1.0.0".to_owned()),
+            ..OverviewSummary::default()
+        };
+        assert_eq!(
+            device_summary_text(&firmware_only).as_deref(),
+            Some("固件 1.0.0")
+        );
+        assert_eq!(device_summary_text(&OverviewSummary::default()), None);
+
+        assert_eq!(short_firmware(Some(0x0802)).as_deref(), Some("8.2.0"));
+        assert_eq!(short_firmware(None), None);
+        assert_eq!(short_aaguid("0123456789abcdef"), "01234567…");
+        assert_eq!(short_aaguid("01234567"), "01234567");
+        assert_eq!(short_aaguid(""), "");
+    }
+
+    #[test]
+    fn pin_metric_handles_unknown_set_and_locked() {
+        // info 未知：中性，说明“未读取”。
+        let unknown = &overview_cards(&all_ok_snapshot(), &OverviewSummary::default())[1];
+        assert_eq!(unknown.value, "未知");
+        assert_eq!(unknown.tone, BadgeOrMetricTone::Neutral);
+        assert_eq!(unknown.detail, "未读取");
+
+        // 读取失败：保留中文原因。
+        let failed = OverviewSummary {
+            pin_note: Some("读取设备信息失败：权限不足".to_owned()),
+            ..OverviewSummary::default()
+        };
+        let failed = &overview_cards(&all_ok_snapshot(), &failed)[1];
+        assert_eq!(failed.value, "未知");
+        assert_eq!(failed.tone, BadgeOrMetricTone::Neutral);
+        assert_eq!(failed.detail, "读取设备信息失败：权限不足");
+
+        // 已设置且重试充足：成功。
+        let set = OverviewSummary {
+            pin_set: Some(true),
+            pin_retries: Some(8),
+            ..OverviewSummary::default()
+        };
+        let set = &overview_cards(&all_ok_snapshot(), &set)[1];
+        assert_eq!(set.value, "已设置");
+        assert_eq!(set.tone, BadgeOrMetricTone::Success);
+        assert_eq!(set.detail, "剩余重试 8 次");
+
+        // 锁定：危险。
+        let locked = OverviewSummary {
+            pin_set: Some(true),
+            pin_retries: Some(0),
+            ..OverviewSummary::default()
+        };
+        let locked = &overview_cards(&all_ok_snapshot(), &locked)[1];
+        assert_eq!(locked.value, "已锁定");
+        assert_eq!(locked.tone, BadgeOrMetricTone::Danger);
+        assert!(locked.hint.contains("power cycle"));
+    }
+
+    #[test]
+    fn every_metric_card_has_detail_and_hint() {
+        let cards = overview_cards(&all_ok_snapshot(), &OverviewSummary::default());
+        for card in &cards {
+            assert!(!card.detail.is_empty(), "{} 缺少说明", card.title);
+            assert!(!card.hint.is_empty(), "{} 缺少提示", card.title);
+        }
     }
 }

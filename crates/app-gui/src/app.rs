@@ -1,12 +1,13 @@
 use egui::{self, RichText};
 
-use crate::dashboard::{self, DashboardSnapshot, OverviewSummary, ProbeSource};
+use crate::dashboard::{self, DashboardSnapshot, MetricCard, OverviewSummary, ProbeSource};
 use crate::icons::{self, IconKind};
 use crate::notifications::{Notification, NotificationRing, NotifyLevel};
 use crate::state::SystemClock;
 use crate::theme::{
     self, LayoutBreakpoints, ThemeMode, FONT_APP_TITLE, FONT_BODY, FONT_CAPTION, FONT_GROUP,
-    FONT_PAGE_TITLE, SPACING_2XL, SPACING_LG, SPACING_MD, SPACING_SM, SPACING_XL, SPACING_XS,
+    FONT_METRIC, FONT_PAGE_TITLE, SPACING_2XL, SPACING_LG, SPACING_MD, SPACING_SM, SPACING_XL,
+    SPACING_XS,
 };
 use crate::widgets::{self, BadgeTone, ConfirmDialog, StatusBarContent, StatusBarState};
 use crate::workspaces::{self, BackendProbeSource, WorkspaceDeps, Workspaces};
@@ -54,6 +55,22 @@ impl Workspace {
             Workspace::OfflineAudit => "离线工具 / 安全审计",
             Workspace::Logs => "操作日志",
             Workspace::HelpAbout => "帮助 / 关于",
+        }
+    }
+
+    /// 窄侧栏（180px）下的短标签：保证图标右侧的文字不换行、不溢出。
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Workspace::Dashboard => "仪表盘",
+            Workspace::DeviceInfo => "设备信息",
+            Workspace::PinConfigReset => "安全配置",
+            Workspace::Passkey => "Passkey",
+            Workspace::Oath => "OATH",
+            Workspace::PhyLed => "LED",
+            Workspace::BackupRestoreFlash => "备份",
+            Workspace::OfflineAudit => "离线工具",
+            Workspace::Logs => "操作日志",
+            Workspace::HelpAbout => "帮助",
         }
     }
 
@@ -199,35 +216,96 @@ pub fn environment_badge(
     }
 }
 
-/// 侧栏三档响应式模式（按窗口宽度）。
+/// 侧栏响应式模式（按窗口宽度）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarMode {
-    /// ≥1200：完整侧栏，文字 + 图标。
+    /// ≥1200：完整宽度（240，文字 + 图标）；
+    /// 700–1200：仍是文字侧栏，宽度复用 [`theme::sidebar_width`]（800 时为 180）。
     Full,
-    /// 820–1200：紧凑侧栏，仅图标（hover 显示 tooltip）。
+    /// 紧凑侧栏：仅图标（hover 显示 tooltip）。保留给更窄的窗口，当前断点不产生。
     Compact,
-    /// <820：隐藏侧栏，顶栏汉堡按钮临时展开覆盖层。
+    /// <700：隐藏侧栏，顶栏汉堡按钮临时展开覆盖层。
     Hidden,
 }
 
-/// 宽屏断点：达到后显示完整侧栏。
+/// 宽屏断点：达到后侧栏使用完整宽度 240。
 pub const SIDEBAR_FULL_WIDTH: f32 = 1200.0;
-/// 中屏断点：低于此值隐藏侧栏。
-pub const SIDEBAR_COMPACT_WIDTH: f32 = 820.0;
-/// 完整侧栏宽度（逻辑像素）。
-pub const SIDEBAR_FULL_WIDTH_PX: f32 = 240.0;
+/// 侧栏文字模式的最小宽度：低于此值隐藏（改用汉堡菜单）。
+pub const SIDEBAR_MIN_WIDTH: f32 = 700.0;
 /// 紧凑侧栏宽度（逻辑像素）。
 pub const SIDEBAR_COMPACT_WIDTH_PX: f32 = 180.0;
+/// 完整侧栏宽度（逻辑像素）。
+pub const SIDEBAR_FULL_WIDTH_PX: f32 = 240.0;
 
-/// 宽度 → 侧栏模式（三档断点的纯函数）。
+/// 宽度 → 侧栏模式：≥700 显示文字侧栏，<700 隐藏。
 pub fn sidebar_mode(available_width: f32) -> SidebarMode {
-    if available_width >= SIDEBAR_FULL_WIDTH {
+    if available_width >= SIDEBAR_MIN_WIDTH {
         SidebarMode::Full
-    } else if available_width >= SIDEBAR_COMPACT_WIDTH {
-        SidebarMode::Compact
     } else {
         SidebarMode::Hidden
     }
+}
+
+/// 侧栏实际宽度：文字侧栏复用 [`theme::sidebar_width`]（800 → 180，1400 → 240）。
+pub fn sidebar_width_for(available_width: f32) -> f32 {
+    match sidebar_mode(available_width) {
+        SidebarMode::Full => theme::sidebar_width(available_width, LayoutBreakpoints::default()),
+        SidebarMode::Compact => SIDEBAR_COMPACT_WIDTH_PX,
+        SidebarMode::Hidden => 0.0,
+    }
+}
+
+/// 文本的显示宽度（半角单位）：CJK 全角字符记 2，其余记 1。
+pub fn text_width_units(text: &str) -> usize {
+    text.chars().map(char_width_units).sum()
+}
+
+fn char_width_units(c: char) -> usize {
+    if (c as u32) >= 0x2E80 {
+        2
+    } else {
+        1
+    }
+}
+
+/// 侧栏导航文字可用的半角单位数（按 13px 正文字号估算）。
+pub fn nav_label_max_units(sidebar_width: f32) -> usize {
+    let inner = sidebar_width - 2.0 * SPACING_MD;
+    let text_width = inner - widgets::NAV_PADDING_X - widgets::NAV_ICON_SIZE - SPACING_SM;
+    (text_width / (FONT_BODY / 2.0)).floor().max(0.0) as usize
+}
+
+/// 超出可用宽度时截断并补省略号（保证单行不换行）。
+pub fn fit_nav_label(label: &str, max_units: usize) -> String {
+    if max_units == 0 {
+        return String::new();
+    }
+    if text_width_units(label) <= max_units {
+        return label.to_owned();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in label.chars() {
+        let width = char_width_units(c);
+        // 预留 1 个半角单位给省略号。
+        if used + width + 1 > max_units {
+            break;
+        }
+        out.push(c);
+        used += width;
+    }
+    out.push('…');
+    out
+}
+
+/// 侧栏导航文字：窄侧栏用短标签，再按可用宽度截断。
+pub fn nav_text(workspace: Workspace, sidebar_width: f32) -> String {
+    let label = if sidebar_width < SIDEBAR_FULL_WIDTH_PX {
+        workspace.short_label()
+    } else {
+        workspace.label()
+    };
+    fit_nav_label(label, nav_label_max_units(sidebar_width))
 }
 
 /// 内容区页面内边距（规格 3.2）：宽 24 / 中 16 / 窄 12。
@@ -239,16 +317,66 @@ pub fn page_padding(available_width: f32) -> f32 {
     }
 }
 
-/// 侧栏底部固定区高度估算：导航滚动区据此预留空间。
+/// 侧栏 footer 的内容项（从上到下）。
 ///
-/// 紧凑模式只保留主题按钮（按钮高 + 底部留白）；完整模式含安全提示、
-/// 快捷键说明与后端徽章。
-pub fn sidebar_footer_height(compact: bool) -> f32 {
-    if compact {
-        widgets::BUTTON_HEIGHT + SPACING_MD
-    } else {
-        112.0
+/// 后端连接计数与快捷键提示只保留在底部状态栏，避免两处重复。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarFooterItem {
+    /// 安全提示（敏感值不写入日志）。
+    SecurityNote,
+    /// 主题切换按钮。
+    ThemeButton,
+}
+
+impl SidebarFooterItem {
+    /// 高度估算（宁可偏大，避免 footer 覆盖导航）。
+    pub fn height(self) -> f32 {
+        match self {
+            Self::SecurityNote => FONT_CAPTION * 2.0,
+            Self::ThemeButton => widgets::BUTTON_HEIGHT,
+        }
     }
+}
+
+/// footer 内容项：紧凑模式只保留主题按钮；完整模式保留安全提示 + 主题按钮。
+pub fn sidebar_footer_items(compact: bool) -> &'static [SidebarFooterItem] {
+    const FULL: &[SidebarFooterItem] = &[
+        SidebarFooterItem::SecurityNote,
+        SidebarFooterItem::ThemeButton,
+    ];
+    const COMPACT: &[SidebarFooterItem] = &[SidebarFooterItem::ThemeButton];
+    if compact {
+        COMPACT
+    } else {
+        FULL
+    }
+}
+
+/// 侧栏底部固定区高度：底部留白 + 各项高度 + 项间距。
+pub fn sidebar_footer_height(compact: bool) -> f32 {
+    let items = sidebar_footer_items(compact);
+    let mut height = SPACING_MD;
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            height += SPACING_XS;
+        }
+        height += item.height();
+    }
+    height
+}
+
+/// 导航滚动区高度：总高减去 footer 与间距（永不为负，不会覆盖 footer）。
+pub fn nav_area_height(total_height: f32, footer_height: f32) -> f32 {
+    (total_height - footer_height - SPACING_MD).max(0.0)
+}
+
+/// 导航滚动到最底部时最后一项的可见 y 范围 `(top, bottom)`；空间不足时为 `None`。
+pub fn last_nav_item_range(total_height: f32, footer_height: f32) -> Option<(f32, f32)> {
+    let nav_height = nav_area_height(total_height, footer_height);
+    if nav_height < widgets::NAV_ITEM_HEIGHT {
+        return None;
+    }
+    Some((nav_height - widgets::NAV_ITEM_HEIGHT, nav_height))
 }
 
 /// 导航分组之间的留白：紧凑模式 12（并画极细分隔线），完整模式 16。
@@ -472,12 +600,29 @@ impl PicoKeyApp {
             NotifyLevel::Info,
             "欢迎使用 PicoKey GUI。按 r 刷新当前页，按 t 切换主题，按 q 退出。",
         );
-        Self {
+        let mut app = Self {
             state,
             workspaces: Workspaces::default(),
             deps,
             probe,
-        }
+        };
+        // 启动时读取一次设备信息：仪表盘直接显示 PIN 状态、固件与 AAGUID。
+        app.load_device_overview();
+        app
+    }
+
+    /// 读取设备信息与 PIN 重试次数，填充仪表盘指标。
+    ///
+    /// `getInfo` / `getPinRetries` 都不需要 PIN、不触发触摸；失败只把中文原因留在
+    /// 设备信息状态里，不 panic，也不阻塞其他页面。
+    fn load_device_overview(&mut self) {
+        self.workspaces.device_info.load(self.deps.device.as_mut());
+    }
+
+    /// 刷新仪表盘：探测快照 + 设备信息（PIN / 固件 / AAGUID）。
+    fn refresh_dashboard(&mut self) {
+        self.state.refresh_dashboard(self.probe.as_ref());
+        self.load_device_overview();
     }
 
     /// 默认探测源 + 硬件后端：仪表盘直接反映启动时的真实接线结果。
@@ -547,7 +692,7 @@ impl PicoKeyApp {
     /// 其余页面各自有页内刷新按钮，全局快捷键不做隐式设备访问。
     fn refresh_current(&mut self) {
         match self.state.active {
-            Workspace::Dashboard => self.state.refresh_dashboard(self.probe.as_ref()),
+            Workspace::Dashboard => self.refresh_dashboard(),
             Workspace::DeviceInfo => {
                 self.workspaces.device_info.load(self.deps.device.as_mut());
                 self.state.status.left = "设备信息已刷新".to_owned();
@@ -579,7 +724,8 @@ impl PicoKeyApp {
     }
 
     fn render_sidebar(&mut self, ui: &mut egui::Ui) {
-        let mode = self.layout_mode(ui);
+        let window_width = ui.ctx().viewport_rect().width();
+        let mode = sidebar_mode(window_width);
         if mode == SidebarMode::Hidden {
             // 窄屏：侧栏不占位，仅在汉堡菜单打开时绘制覆盖层。
             if self.state.sidebar_overlay_open {
@@ -588,11 +734,7 @@ impl PicoKeyApp {
             return;
         }
         let compact = mode == SidebarMode::Compact;
-        let width = if compact {
-            SIDEBAR_COMPACT_WIDTH_PX
-        } else {
-            SIDEBAR_FULL_WIDTH_PX
-        };
+        let width = sidebar_width_for(window_width);
         let ctx = ui.ctx().clone();
         let tokens = widgets::current_tokens(ui);
         let panel = egui::Panel::left("workspace-nav")
@@ -604,15 +746,14 @@ impl PicoKeyApp {
                     .inner_margin(egui::Margin::symmetric(SPACING_MD as i8, SPACING_MD as i8)),
             )
             .show(ui, |ui| {
-                // 导航区可滚动，底部固定区始终可见（最小窗口 960×640 也能到全部入口）。
-                let nav_height =
-                    (ui.available_height() - sidebar_footer_height(compact) - SPACING_MD)
-                        .max(120.0);
+                // 导航区高度严格扣除 footer：footer 固定在导航下方，永不覆盖最后一项。
+                let footer_height = sidebar_footer_height(compact);
+                let nav_height = nav_area_height(ui.available_height(), footer_height);
                 egui::ScrollArea::vertical()
                     .id_salt("sidebar-scroll")
                     .auto_shrink([false, false])
                     .max_height(nav_height)
-                    .show(ui, |ui| self.sidebar_nav(ui, compact, tokens));
+                    .show(ui, |ui| self.sidebar_nav(ui, compact, width, tokens));
                 self.sidebar_footer(ui, compact, &ctx, tokens);
             });
         // 侧栏右侧 1px 分隔线（规格 8.1）。
@@ -641,21 +782,31 @@ impl PicoKeyApp {
                     .show(ui, |ui| {
                         ui.set_width(SIDEBAR_FULL_WIDTH_PX - 2.0 * SPACING_MD);
                         ui.set_height(height - 2.0 * SPACING_MD);
-                        let nav_height =
-                            (ui.available_height() - sidebar_footer_height(false) - SPACING_MD)
-                                .max(120.0);
+                        let footer_height = sidebar_footer_height(false);
+                        let nav_height = nav_area_height(ui.available_height(), footer_height);
                         egui::ScrollArea::vertical()
                             .id_salt("sidebar-overlay-scroll")
                             .auto_shrink([false, false])
                             .max_height(nav_height)
-                            .show(ui, |ui| self.sidebar_nav(ui, false, tokens));
+                            .show(ui, |ui| {
+                                self.sidebar_nav(ui, false, SIDEBAR_FULL_WIDTH_PX, tokens)
+                            });
                         self.sidebar_footer(ui, false, &ctx, tokens);
                     });
             });
     }
 
     /// 侧栏品牌头、环境徽章与六组导航（可滚动部分）。
-    fn sidebar_nav(&mut self, ui: &mut egui::Ui, compact: bool, tokens: theme::DesignTokens) {
+    ///
+    /// `sidebar_width` 决定导航文字：180px 窄侧栏用短标签并按宽度截断，240px 用完整标签。
+    fn sidebar_nav(
+        &mut self,
+        ui: &mut egui::Ui,
+        compact: bool,
+        sidebar_width: f32,
+        tokens: theme::DesignTokens,
+    ) {
+        let narrow = sidebar_width < SIDEBAR_FULL_WIDTH_PX;
         if compact {
             // 品牌区只显示居中的图标，hover 用 tooltip 给出名称。
             let (rect, response) = ui.allocate_exact_size(
@@ -666,6 +817,17 @@ impl PicoKeyApp {
                 egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(icons::ICON_TITLE));
             icons::paint_icon(ui.painter(), icon_rect, IconKind::Passkey, tokens.accent);
             widgets::with_tooltip(response, "PicoKey GUI");
+        } else if narrow {
+            // 180px 窄侧栏：只保留品牌图标 + 短标题，避免副标题换行。
+            ui.horizontal(|ui| {
+                icons::icon(ui, IconKind::Passkey, icons::ICON_TITLE, tokens.accent);
+                ui.label(
+                    RichText::new("PicoKey")
+                        .size(FONT_APP_TITLE)
+                        .strong()
+                        .color(tokens.text_primary),
+                );
+            });
         } else {
             ui.horizontal(|ui| {
                 icons::icon(ui, IconKind::Passkey, icons::ICON_TITLE, tokens.accent);
@@ -686,21 +848,22 @@ impl PicoKeyApp {
         }
         ui.add_space(SPACING_SM);
         let (real, total) = self.backend_counts();
-        let (text, tone) = environment_badge(real, total, self.deps.demo, compact);
+        let (text, tone) = environment_badge(real, total, self.deps.demo, compact || narrow);
         widgets::badge_dot(ui, &text, tone);
-        // 紧凑模式整体收紧：徽章与分隔线、分隔线与导航之间只用 8。
-        let section_gap = if compact { SPACING_SM } else { SPACING_MD };
+        // 窄侧栏与紧凑模式整体收紧：徽章与分隔线、分隔线与导航之间只用 8。
+        let dense = compact || narrow;
+        let section_gap = if dense { SPACING_SM } else { SPACING_MD };
         ui.add_space(section_gap);
         ui.separator();
         ui.add_space(section_gap);
 
-        // 分组导航：完整模式行高 34、组间 16；紧凑模式行高 30、组间 12，
-        // 并用极细分隔线保留分组语义，10 个图标从顶部紧凑排列。
+        // 分组导航：完整模式行高 34、组间 16；紧凑/窄侧栏行高更紧，
+        // 并用极细分隔线保留分组语义。
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (index, group) in NAV_GROUPS.iter().enumerate() {
                 if index > 0 {
-                    if compact {
+                    if dense {
                         compact_group_gap(ui, tokens);
                     } else {
                         ui.add_space(nav_group_gap(false));
@@ -716,7 +879,7 @@ impl PicoKeyApp {
                     ui.add_space(SPACING_XS);
                 }
                 ui.scope(|ui| {
-                    ui.spacing_mut().item_spacing.y = if compact { 1.0 } else { 2.0 };
+                    ui.spacing_mut().item_spacing.y = if dense { 1.0 } else { 2.0 };
                     for workspace in group.items {
                         let selected = self.state.active == *workspace;
                         let response = if compact {
@@ -727,12 +890,8 @@ impl PicoKeyApp {
                                 selected,
                             )
                         } else {
-                            widgets::nav_item_icon(
-                                ui,
-                                workspace_icon(*workspace),
-                                workspace.label(),
-                                selected,
-                            )
+                            let label = nav_text(*workspace, sidebar_width);
+                            widgets::nav_item_icon(ui, workspace_icon(*workspace), &label, selected)
                         };
                         if response.clicked() {
                             self.state.navigate(*workspace);
@@ -744,10 +903,10 @@ impl PicoKeyApp {
         });
     }
 
-    /// 侧栏底部固定区：后端连接状态、快捷键、主题按钮与安全提示。
+    /// 侧栏底部固定区：主题切换按钮与安全提示。
     ///
-    /// 紧凑模式只保留主题按钮（后端状态已由顶部环境徽章显示），
-    /// 高度与 [`sidebar_footer_height(true)`] 严格对应，不再重叠。
+    /// 后端连接计数和快捷键提示只保留在底部状态栏，避免两处重复；
+    /// 高度与 [`sidebar_footer_height`] 严格对应，不覆盖导航。
     fn sidebar_footer(
         &mut self,
         ui: &mut egui::Ui,
@@ -756,37 +915,31 @@ impl PicoKeyApp {
         tokens: theme::DesignTokens,
     ) {
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-            if compact {
-                ui.add_space(SPACING_MD);
-                if widgets::button_secondary(ui, self.state.theme.label()).clicked() {
-                    self.toggle_theme(ctx);
-                }
-                return;
-            }
-            ui.label(
-                RichText::new("敏感值不写入日志")
-                    .size(FONT_CAPTION)
-                    .color(tokens.text_tertiary),
-            );
-            ui.add_space(SPACING_XS);
-            let theme_text = format!("主题：{}（t）", self.state.theme.label());
-            if widgets::button_secondary(ui, &theme_text).clicked() {
-                self.toggle_theme(ctx);
-            }
-            ui.add_space(SPACING_XS);
-            ui.label(
-                RichText::new("r 刷新 · t 主题 · q 退出")
-                    .size(FONT_CAPTION)
-                    .color(tokens.text_tertiary),
-            );
-            ui.add_space(SPACING_XS);
-            let (real, total) = self.backend_counts();
-            widgets::badge_dot(
-                ui,
-                &backend_badge_text(real, total),
-                backend_tone(real, total),
-            );
             ui.add_space(SPACING_MD);
+            for (index, item) in sidebar_footer_items(compact).iter().rev().enumerate() {
+                if index > 0 {
+                    ui.add_space(SPACING_XS);
+                }
+                match item {
+                    SidebarFooterItem::ThemeButton => {
+                        let text = if compact {
+                            self.state.theme.label().to_owned()
+                        } else {
+                            format!("主题：{}（t）", self.state.theme.label())
+                        };
+                        if widgets::button_secondary(ui, &text).clicked() {
+                            self.toggle_theme(ctx);
+                        }
+                    }
+                    SidebarFooterItem::SecurityNote => {
+                        ui.label(
+                            RichText::new("敏感值不写入日志")
+                                .size(FONT_CAPTION)
+                                .color(tokens.text_tertiary),
+                        );
+                    }
+                }
+            }
         });
     }
 
@@ -977,7 +1130,7 @@ impl PicoKeyApp {
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::icon_button(ui, IconKind::Refresh, "刷新仪表盘（r）").clicked() {
-                    self.state.refresh_dashboard(self.probe.as_ref());
+                    self.refresh_dashboard();
                 }
             });
         });
@@ -995,14 +1148,7 @@ impl PicoKeyApp {
             }
             ui.columns(row.len(), |cols| {
                 for (col, card) in cols.iter_mut().zip(row) {
-                    widgets::metric_card_icon(
-                        col,
-                        card.icon,
-                        &card.title,
-                        &card.value,
-                        &card.hint,
-                        card.tone,
-                    );
+                    Self::metric_card_rich(col, card);
                 }
             });
         }
@@ -1079,13 +1225,81 @@ impl PicoKeyApp {
         ui.add_space(SPACING_XL);
     }
 
+    /// 仪表盘指标卡：左侧语义色圆底图标，右侧标题 + 大数值 + 说明小字。
+    ///
+    /// `hint` 作为 hover tooltip，避免卡片里堆两行小字被截断。
+    fn metric_card_rich(ui: &mut egui::Ui, card: &MetricCard) {
+        const ICON_BADGE: f32 = 36.0;
+        let tokens = widgets::current_tokens(ui);
+        let fg = widgets::badge_fg(card.tone, tokens);
+        let bg = widgets::badge_bg(card.tone, tokens);
+        let inner = widgets::metric_frame(tokens).show(ui, |ui| {
+            ui.set_min_width(widgets::METRIC_CARD_MIN_WIDTH);
+            ui.set_min_height(widgets::METRIC_CARD_MIN_HEIGHT);
+            ui.horizontal(|ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(ICON_BADGE), egui::Sense::hover());
+                let painter = ui.painter();
+                painter.circle_filled(rect.center(), ICON_BADGE / 2.0, bg);
+                let icon_rect = egui::Rect::from_center_size(
+                    rect.center(),
+                    egui::Vec2::splat(icons::ICON_TITLE),
+                );
+                icons::paint_icon(painter, icon_rect, card.icon, fg);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&card.title)
+                                .size(FONT_CAPTION)
+                                .color(tokens.text_secondary),
+                        )
+                        .truncate(),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&card.value)
+                                .size(FONT_METRIC)
+                                .strong()
+                                .color(fg),
+                        )
+                        .truncate(),
+                    );
+                    if !card.detail.is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&card.detail)
+                                    .size(FONT_CAPTION)
+                                    .color(tokens.text_tertiary),
+                            )
+                            .truncate(),
+                        );
+                    }
+                });
+            });
+        });
+        widgets::with_tooltip(inner.response, &card.hint);
+    }
+
     /// 从各工作区收集只读摘要（不触发任何设备访问）。
     fn overview_summary(&self) -> OverviewSummary {
         let ctap = &self.workspaces.ctap;
         let oath = &self.workspaces.oath;
+        let device = &self.workspaces.device_info;
+        // 设备信息页与 CTAP 页都可能读过 PIN；设备信息页优先（它是启动时主动读取的）。
+        let info = device.info.as_ref().or(ctap.info.as_ref());
+        let retries = device
+            .retries
+            .map(|retries| retries.retries)
+            .or(ctap.retries.map(|retries| retries.retries));
+        let pin_note = if device.info.is_none() && !device.status.is_empty() {
+            Some(device.status.clone())
+        } else {
+            None
+        };
         OverviewSummary {
-            pin_set: ctap.info.as_ref().map(|info| info.pin_set()),
-            pin_retries: ctap.retries.map(|retries| retries.retries),
+            pin_set: info.map(|info| info.pin_set()),
+            pin_retries: retries,
             // 空列表无法区分“未加载”和“确实为 0”：用占位而不是误报 0。
             oath_accounts: (!oath.credentials.is_empty()).then_some(oath.credentials.len()),
             resident_credentials: ctap
@@ -1093,6 +1307,15 @@ impl PicoKeyApp {
                 .and_then(|metadata| metadata.existing_count)
                 .map(|count| count as usize)
                 .or_else(|| (!ctap.resident.is_empty()).then_some(ctap.resident.len())),
+            firmware: device
+                .info
+                .as_ref()
+                .and_then(|info| dashboard::short_firmware(info.firmware_version)),
+            aaguid: device
+                .info
+                .as_ref()
+                .map(|info| dashboard::short_aaguid(&info.aaguid_hex())),
+            pin_note,
         }
     }
 
@@ -1435,8 +1658,9 @@ mod tests {
 
     #[test]
     fn page_padding_and_sidebar_footer_heights() {
-        assert_eq!(page_padding(700.0), 12.0);
-        assert_eq!(page_padding(900.0), 16.0);
+        assert_eq!(page_padding(699.0), 12.0);
+        assert_eq!(page_padding(700.0), 24.0);
+        assert_eq!(page_padding(900.0), 24.0);
         assert_eq!(page_padding(1200.0), 24.0);
         assert_eq!(page_padding(1600.0), 24.0);
         assert!(sidebar_footer_height(true) < sidebar_footer_height(false));
@@ -1450,8 +1674,52 @@ mod tests {
             widgets::BUTTON_HEIGHT + SPACING_MD
         );
         assert!(sidebar_footer_height(true) >= widgets::BUTTON_HEIGHT);
-        // 完整 footer 仍是原来的固定高度。
-        assert_eq!(sidebar_footer_height(false), 112.0);
+        // 完整 footer = 安全提示 + 主题按钮（不含后端徽章/快捷键）。
+        assert_eq!(
+            sidebar_footer_height(false),
+            SPACING_MD
+                + SidebarFooterItem::SecurityNote.height()
+                + SPACING_XS
+                + SidebarFooterItem::ThemeButton.height()
+        );
+    }
+
+    #[test]
+    fn sidebar_footer_has_no_backend_badge_or_shortcut_hint() {
+        // 后端连接计数与快捷键提示只保留在底部状态栏。
+        assert_eq!(
+            sidebar_footer_items(false),
+            &[
+                SidebarFooterItem::SecurityNote,
+                SidebarFooterItem::ThemeButton
+            ]
+        );
+        assert_eq!(
+            sidebar_footer_items(true),
+            &[SidebarFooterItem::ThemeButton]
+        );
+    }
+
+    #[test]
+    fn footer_never_overlaps_last_nav_item() {
+        for total in [640.0, 760.0, 900.0, 1200.0] {
+            for compact in [false, true] {
+                let footer = sidebar_footer_height(compact);
+                let nav = nav_area_height(total, footer);
+                assert!(nav > 0.0);
+                let (top, bottom) = last_nav_item_range(total, footer).expect("应能显示至少一项");
+                assert!(top >= 0.0);
+                assert!(bottom <= nav);
+                assert!(
+                    bottom <= total - footer,
+                    "最后一项压在 footer 上：{bottom} > {}",
+                    total - footer
+                );
+            }
+        }
+        // 空间不足时明确返回空，而不是负高度。
+        assert_eq!(nav_area_height(40.0, 100.0), 0.0);
+        assert_eq!(last_nav_item_range(40.0, 100.0), None);
     }
 
     #[test]
@@ -1464,11 +1732,58 @@ mod tests {
     #[test]
     fn sidebar_mode_breakpoints() {
         assert_eq!(sidebar_mode(0.0), SidebarMode::Hidden);
-        assert_eq!(sidebar_mode(819.0), SidebarMode::Hidden);
-        assert_eq!(sidebar_mode(820.0), SidebarMode::Compact);
-        assert_eq!(sidebar_mode(1199.0), SidebarMode::Compact);
+        assert_eq!(sidebar_mode(699.0), SidebarMode::Hidden);
+        assert_eq!(sidebar_mode(700.0), SidebarMode::Full);
+        assert_eq!(sidebar_mode(819.0), SidebarMode::Full);
+        assert_eq!(sidebar_mode(820.0), SidebarMode::Full);
+        assert_eq!(sidebar_mode(1199.0), SidebarMode::Full);
         assert_eq!(sidebar_mode(1200.0), SidebarMode::Full);
         assert_eq!(sidebar_mode(1600.0), SidebarMode::Full);
+    }
+
+    #[test]
+    fn sidebar_width_keeps_theme_contract() {
+        // tests/theme.rs 的契约：800 → 180、1400 → 240（不改 theme.rs）。
+        let bp = LayoutBreakpoints::default();
+        assert_eq!(theme::sidebar_width(800.0, bp), 180.0);
+        assert_eq!(theme::sidebar_width(1400.0, bp), 240.0);
+
+        assert_eq!(sidebar_width_for(699.0), 0.0);
+        assert_eq!(sidebar_width_for(700.0), 180.0);
+        assert_eq!(sidebar_width_for(800.0), 180.0);
+        assert_eq!(sidebar_width_for(1099.0), 180.0);
+        assert_eq!(sidebar_width_for(1100.0), 240.0);
+        assert_eq!(sidebar_width_for(1200.0), 240.0);
+        assert_eq!(sidebar_width_for(1400.0), 240.0);
+    }
+
+    #[test]
+    fn nav_text_fits_narrow_sidebar() {
+        assert_eq!(text_width_units("设备ABC"), 2 * 2 + 3);
+        for width in [180.0, 240.0] {
+            let max = nav_label_max_units(width);
+            assert!(max > 0);
+            for workspace in Workspace::ALL {
+                let text = nav_text(workspace, width);
+                assert!(!text.is_empty(), "{workspace:?} 在 {width} 宽下没有文字");
+                assert!(
+                    text_width_units(&text) <= max,
+                    "{workspace:?} 在 {width} 宽下溢出：{text}（{} > {max}）",
+                    text_width_units(&text)
+                );
+            }
+        }
+        // 240 宽用完整标签，180 宽用短标签。
+        assert_eq!(nav_text(Workspace::Oath, 240.0), Workspace::Oath.label());
+        assert_eq!(
+            nav_text(Workspace::Oath, 180.0),
+            Workspace::Oath.short_label()
+        );
+
+        assert_eq!(fit_nav_label("abcdef", 4), "abc…");
+        assert_eq!(fit_nav_label("设备信息", 8), "设备信息");
+        assert_eq!(fit_nav_label("设备信息", 5), "设备…");
+        assert_eq!(fit_nav_label("abc", 0), "");
     }
 
     #[test]
@@ -1601,7 +1916,8 @@ mod tests {
         theme::apply_theme(&ctx, ThemeMode::Dark);
         let mut app = test_app();
         app.state.sidebar_overlay_open = true;
-        let mut output = ctx.run_ui(headless_input(700.0, 640.0), |ui| {
+        // 699 < 700：侧栏隐藏，只有汉堡覆盖层。
+        let mut output = ctx.run_ui(headless_input(699.0, 640.0), |ui| {
             app.render_top_bar(ui);
             app.render_sidebar(ui);
             app.render_status_bar(ui);
@@ -1668,6 +1984,37 @@ mod tests {
         app.state.active = Workspace::Logs;
         app.refresh_current();
         assert!(app.state.status.left.contains("页内刷新"));
+    }
+
+    #[test]
+    fn dashboard_refresh_reads_device_info_and_pin_state() {
+        let mut app = test_app();
+        app.deps.device = Box::new(core_ctap::FakeDevice::with_pin("1234").with_retries(2));
+        app.state.active = Workspace::Dashboard;
+        app.refresh_current();
+        assert!(app.workspaces.device_info.loaded);
+
+        let summary = app.overview_summary();
+        assert_eq!(summary.pin_set, Some(true));
+        assert_eq!(summary.pin_retries, Some(2));
+        assert!(summary.firmware.is_some());
+        assert!(summary.aaguid.is_some());
+
+        let cards = dashboard::overview_cards(&app.state.dashboard, &summary);
+        assert_eq!(cards[1].value, "已设置");
+        // 只剩 2 次重试 → 警告。
+        assert_eq!(cards[1].tone, BadgeTone::Warning);
+        assert!(cards[0].hint.contains("固件"));
+    }
+
+    #[test]
+    fn dashboard_pin_metric_shows_locked_after_zero_retries() {
+        let mut app = test_app();
+        app.deps.device = Box::new(core_ctap::FakeDevice::with_pin("1234").with_retries(0));
+        app.load_device_overview();
+        let cards = dashboard::overview_cards(&app.state.dashboard, &app.overview_summary());
+        assert_eq!(cards[1].value, "已锁定");
+        assert_eq!(cards[1].tone, BadgeTone::Danger);
     }
 
     #[test]
