@@ -18,9 +18,10 @@ use crate::theme::{
     CONTROL_HEIGHT_INPUT, CONTROL_HEIGHT_NAV, CONTROL_HEIGHT_SEGMENT, CONTROL_HEIGHT_SMALL,
     CONTROL_HEIGHT_STATUSBAR, CONTROL_HEIGHT_TAB, CONTROL_HEIGHT_TABLE_HEADER,
     CONTROL_HEIGHT_TABLE_ROW, FONT_BODY, FONT_CAPTION, FONT_LABEL, FONT_METRIC, FONT_MONO,
-    FONT_PAGE_TITLE, FONT_SECTION, MODAL_WIDTH, PROGRESS_HEIGHT, RADIUS_BADGE, RADIUS_BUTTON,
-    RADIUS_CARD, RADIUS_CHECKBOX, RADIUS_MODAL, RADIUS_PROGRESS, RADIUS_TAB, SECTION_TEXT_STYLE,
-    SPACING_2XL, SPACING_LG, SPACING_MD, SPACING_SM, SPACING_XS, SPACING_XXL, TOAST_WIDTH,
+    FONT_PAGE_TITLE, FONT_SECTION, LINE_HEIGHT_CAPTION, MODAL_WIDTH, PROGRESS_HEIGHT, RADIUS_BADGE,
+    RADIUS_BUTTON, RADIUS_CARD, RADIUS_CHECKBOX, RADIUS_MODAL, RADIUS_PROGRESS, RADIUS_TAB,
+    SECTION_TEXT_STYLE, SPACING_2XL, SPACING_LG, SPACING_MD, SPACING_SM, SPACING_XS, SPACING_XXL,
+    TOAST_WIDTH,
 };
 
 // ---------------------------------------------------------------------------
@@ -891,7 +892,7 @@ impl Default for StatusBarState {
 pub struct StatusBarContent {
     /// 左段：最近操作（单行截断）。
     pub left: String,
-    /// 中段：上下文提示（如 `r 刷新 · t 主题 · q 退出`）。
+    /// 中段：兼容旧调用的上下文提示（应用状态栏已不再显示快捷键提示）。
     pub center: String,
     /// 右段：兼容旧 `StatusBarState::right` 的文字。
     pub right: String,
@@ -1219,8 +1220,20 @@ pub fn status_bar(ui: &mut egui::Ui, state: &StatusBarState) {
     status_bar_content(ui, &StatusBarContent::from_state(state));
 }
 
+/// 状态栏左右内边距。
+pub const STATUS_BAR_PADDING_X: f32 = SPACING_MD;
+
+/// 状态栏上下内边距：26px 栏高减去 4px 后仍有 22px，
+/// 足以容纳 20px 的徽章与 16px 的字行高，文字垂直居中。
+pub const STATUS_BAR_PADDING_Y: f32 = 2.0;
+
+/// 状态栏内容区高度：总高减去上下内边距，永不为负。
+pub fn status_bar_inner_height(total: f32) -> f32 {
+    (total - 2.0 * STATUS_BAR_PADDING_Y).max(0.0)
+}
+
 /// 渲染状态栏三段（规格 6.19 / 8.4）：
-/// 左 = 最近操作，中 = 上下文提示，右 = 后端徽章 + 版本 + 主题名。
+/// 左 = 最近操作（单行截断），中 = 兼容旧提示（通常为空），右 = 后端徽章 + 版本 + 主题名。
 pub fn status_bar_content(ui: &mut egui::Ui, content: &StatusBarContent) {
     let t = current_tokens(ui);
     let width = ui.available_width();
@@ -1233,62 +1246,100 @@ pub fn status_bar_content(ui: &mut egui::Ui, content: &StatusBarContent) {
         Stroke::new(1.0, t.border_subtle),
     );
 
-    let inner = rect.shrink2(Vec2::new(SPACING_MD, SPACING_XS));
+    // 内容区：左右留边距，上下各留 2px；高度用纯函数计算并夹到非负，
+    // 极窄/极矮的父容器也不会得到负高度。
+    let inner = egui::Rect::from_min_size(
+        egui::pos2(
+            rect.left() + STATUS_BAR_PADDING_X,
+            rect.top() + STATUS_BAR_PADDING_Y,
+        ),
+        Vec2::new(
+            (rect.width() - 2.0 * STATUS_BAR_PADDING_X).max(0.0),
+            status_bar_inner_height(rect.height()),
+        ),
+    );
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(inner)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    child.add(
-        egui::Label::new(
-            RichText::new(&content.left)
-                .size(FONT_CAPTION)
-                .color(t.text_secondary),
-        )
-        .truncate(),
-    );
-    child.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if let Some(theme_name) = &content.theme_name {
-            ui.label(
-                RichText::new(theme_name)
-                    .size(FONT_CAPTION)
-                    .color(t.text_tertiary),
-            );
-            ui.add_space(SPACING_SM);
-        }
-        if let Some(version) = &content.version {
-            ui.label(
-                RichText::new(version)
-                    .monospace()
-                    .size(FONT_CAPTION)
-                    .color(t.text_tertiary),
-            );
-            ui.add_space(SPACING_SM);
-        }
-        if let Some((text, tone)) = &content.backend {
-            badge_dot(ui, text, *tone);
-            ui.add_space(SPACING_SM);
-        }
-        if !content.right.is_empty() {
-            ui.label(
-                RichText::new(&content.right)
-                    .size(FONT_CAPTION)
-                    .color(t.text_secondary),
-            );
-        }
-        if !content.center.is_empty() {
-            ui.with_layout(
-                Layout::centered_and_justified(egui::Direction::LeftToRight),
-                |ui| {
+    // `horizontal` 的初始高度取 `interact_size.y`（全局 30），会把 20px 的徽章
+    // 撑到 34 并顶出状态栏；这里压到一行文字的行高。
+    child.spacing_mut().interact_size.y = LINE_HEIGHT_CAPTION;
+
+    // 右侧先布局、左侧吃剩余空间并截断：长状态文字不会把右侧信息挤掉。
+    let (left_rect, right_rect) = egui::Sides::new()
+        .height(inner.height())
+        .shrink_left()
+        .truncate()
+        .show(
+            &mut child,
+            |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&content.left)
+                            .size(FONT_CAPTION)
+                            .color(t.text_secondary),
+                    )
+                    .truncate(),
+                );
+                ui.min_rect()
+            },
+            |ui| {
+                if let Some(theme_name) = &content.theme_name {
                     ui.label(
-                        RichText::new(&content.center)
+                        RichText::new(theme_name)
                             .size(FONT_CAPTION)
                             .color(t.text_tertiary),
                     );
-                },
+                    ui.add_space(SPACING_SM);
+                }
+                if let Some(version) = &content.version {
+                    ui.label(
+                        RichText::new(version)
+                            .monospace()
+                            .size(FONT_CAPTION)
+                            .color(t.text_tertiary),
+                    );
+                    ui.add_space(SPACING_SM);
+                }
+                if let Some((text, tone)) = &content.backend {
+                    badge_dot(ui, text, *tone);
+                    ui.add_space(SPACING_SM);
+                }
+                if !content.right.is_empty() {
+                    ui.label(
+                        RichText::new(&content.right)
+                            .size(FONT_CAPTION)
+                            .color(t.text_secondary),
+                    );
+                }
+                ui.min_rect()
+            },
+        );
+
+    // 中段提示（兼容旧调用）：只在左右两段之间的空隙里居中绘制，空隙不足时裁剪。
+    if !content.center.is_empty() {
+        let gap = egui::Rect::from_min_max(
+            egui::pos2(left_rect.right(), inner.top()),
+            egui::pos2(right_rect.left(), inner.bottom()),
+        );
+        if gap.width() > 0.0 {
+            let galley = child.painter().layout_no_wrap(
+                content.center.clone(),
+                egui::FontId::proportional(FONT_CAPTION),
+                t.text_tertiary,
             );
+            let pos = egui::pos2(
+                gap.center().x - galley.size().x / 2.0,
+                gap.center().y - galley.size().y / 2.0,
+            );
+            child
+                .painter()
+                .with_clip_rect(gap)
+                .galley(pos, galley, t.text_tertiary);
         }
-    });
+    }
 }
 
 /// 渲染模态确认框；返回 Some(true)=确认，Some(false)=取消，None=未操作。
@@ -3550,8 +3601,8 @@ mod tests {
     }
 
     #[test]
-    fn status_bar_content_renders_three_segments() {
-        let content = StatusBarContent::new("已刷新", "r 刷新 · t 主题 · q 退出", "演示")
+    fn status_bar_content_renders_without_shortcut_hint() {
+        let content = StatusBarContent::new("已刷新", "", "演示")
             .backend("后端 1 / 3", BadgeTone::Warning)
             .footer("v0.1.0", "深色");
         let shapes = render_shapes(|ui| {
@@ -3559,6 +3610,124 @@ mod tests {
             status_bar(ui, &StatusBarState::default());
         });
         assert!(!shapes.is_empty());
+        let texts: Vec<String> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(!texts.iter().any(|text| text.contains("r 刷新")));
+    }
+
+    #[test]
+    fn status_bar_inner_height_fits_caption_line() {
+        let inner = status_bar_inner_height(CONTROL_HEIGHT_STATUSBAR);
+        assert!(inner > 0.0);
+        assert!(inner >= LINE_HEIGHT_CAPTION);
+        // 26px 的状态栏也要放得下 20px 的徽章。
+        assert!(inner >= CONTROL_HEIGHT_BADGE);
+        // 极小高度被夹到 0，不会出现负数。
+        assert_eq!(status_bar_inner_height(0.0), 0.0);
+        assert_eq!(status_bar_inner_height(2.0), 0.0);
+        assert_eq!(status_bar_inner_height(3.0), 0.0);
+        assert_eq!(status_bar_inner_height(5.0), 1.0);
+    }
+
+    /// 在 960×640（最小窗口）下渲染状态栏，返回带裁剪信息的绘制结果。
+    fn status_bar_shapes(
+        content: &StatusBarContent,
+        screen: egui::Vec2,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx, ThemeMode::Dark);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| status_bar_content(ui, content));
+        // epaint 的 Drop 断言要求处理纹理增量。
+        output.textures_delta.clear();
+        output.shapes
+    }
+
+    #[test]
+    fn status_bar_content_stays_inside_its_rect() {
+        // 左段故意很长：应被截断，而不是挤掉右侧信息或越界。
+        let content = StatusBarContent::new("已加载设备信息并刷新了仪表盘的全部数据", "", "")
+            .backend("后端 4 / 4", BadgeTone::Success)
+            .footer("v0.1.0", "浅色");
+        for width in [700.0, 960.0] {
+            let shapes = status_bar_shapes(&content, egui::vec2(width, 640.0));
+            let bar = egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, CONTROL_HEIGHT_STATUSBAR),
+            );
+            let inner_height = status_bar_inner_height(bar.height());
+            let mut texts = Vec::new();
+            for clipped in &shapes {
+                let rect = clipped.shape.visual_bounding_rect();
+                if !rect.is_finite() {
+                    continue; // 空 shape 的包围盒是 NOTHING，没有可断言的内容。
+                }
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    assert!(
+                        bar.contains_rect(rect),
+                        "状态栏文字越界：{rect:?} 超出 {bar:?}"
+                    );
+                    let visible = clipped.clip_rect.intersect(rect);
+                    assert!(
+                        (visible.height() - rect.height()).abs() < 0.5,
+                        "状态栏文字被裁切：{rect:?} 可见高度 {}",
+                        visible.height()
+                    );
+                    assert!(
+                        text.galley.size().y <= inner_height,
+                        "文字行高 {} 超过内容区 {inner_height}",
+                        text.galley.size().y
+                    );
+                    assert!(
+                        (rect.center().y - bar.center().y).abs() <= 1.0,
+                        "文字未垂直居中：{} vs {}",
+                        rect.center().y,
+                        bar.center().y
+                    );
+                    texts.push(text.galley.text().to_owned());
+                } else {
+                    // 背景/分隔线等装饰图形应与状态栏相交（1px 描边允许半像素外溢），
+                    // 且单个图形不得高于状态栏本身（徽章曾被 horizontal 撑到 34）。
+                    assert!(
+                        bar.expand(1.0).intersects(rect),
+                        "状态栏装饰图形完全在栏外：{rect:?}"
+                    );
+                    assert!(
+                        rect.height() <= CONTROL_HEIGHT_STATUSBAR,
+                        "状态栏装饰图形高于状态栏：{rect:?}"
+                    );
+                }
+            }
+            for expected in ["后端 4 / 4", "v0.1.0", "浅色"] {
+                assert!(
+                    texts.iter().any(|text| text == expected),
+                    "缺少右侧文字 {expected:?}：{texts:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn status_bar_legacy_state_renders_both_sides() {
+        let content = StatusBarContent::from_state(&StatusBarState::default());
+        let shapes = status_bar_shapes(&content, egui::vec2(960.0, 640.0));
+        let texts: Vec<String> = shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|text| text == "就绪"));
+        assert!(texts.iter().any(|text| text == "PicoKey GUI"));
     }
 
     #[test]

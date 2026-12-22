@@ -1,6 +1,9 @@
 //! 帮助 / 关于工作区：快捷键、工作区说明、版本与构建信息、安全须知。
 
 use crate::icons::IconKind;
+use crate::theme::{
+    FONT_BODY, FONT_CAPTION, SPACING_LG, SPACING_MD, SPACING_SM, SPACING_XL, SPACING_XS,
+};
 use crate::widgets;
 
 /// 一个帮助区块。
@@ -75,85 +78,260 @@ pub fn build_info() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// 渲染帮助页（规格 9.10）：关于卡、分组卡、安全说明卡。
+/// 帮助页切两列的最小内容宽。
+pub const TWO_COLUMN_MIN_WIDTH: f32 = 900.0;
+
+/// 帮助页列数：内容宽 <900 单列，≥900 两列。
+pub fn column_count(width: f32) -> usize {
+    if width >= TWO_COLUMN_MIN_WIDTH {
+        2
+    } else {
+        1
+    }
+}
+
+/// 帮助页的卡片类型（[`HelpCard::ALL`] 的顺序也是单列时的堆叠顺序）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelpCard {
+    About,
+    Shortcuts,
+    Workspaces,
+    Security,
+}
+
+impl HelpCard {
+    /// 全部卡片（单列堆叠顺序：关于 → 快捷键 → 工作区 → 安全说明）。
+    pub const ALL: [Self; 4] = [
+        Self::About,
+        Self::Shortcuts,
+        Self::Workspaces,
+        Self::Security,
+    ];
+
+    /// 卡片标题；快捷键/工作区卡片复用 [`sections`] 的标题。
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::About => "关于 PicoKey GUI",
+            Self::Shortcuts => "全局快捷键",
+            Self::Workspaces => "工作区",
+            Self::Security => "安全说明",
+        }
+    }
+}
+
+/// 按列数分配卡片：单列时全部纵向堆叠；
+/// 两列时左 = 关于 + 全局快捷键，右 = 工作区分组 + 安全说明。
+pub fn column_layout(columns: usize) -> Vec<Vec<HelpCard>> {
+    if columns >= 2 {
+        vec![
+            vec![HelpCard::About, HelpCard::Shortcuts],
+            vec![HelpCard::Workspaces, HelpCard::Security],
+        ]
+    } else {
+        vec![HelpCard::ALL.to_vec()]
+    }
+}
+
+/// 卡片内容撑满所在列宽（帮助页不设固定最大宽度）。
+fn fill(ui: &mut egui::Ui) {
+    ui.set_min_width(ui.available_width());
+}
+
+/// 渲染帮助页（规格 9.10）：关于、快捷键、工作区、安全说明四张卡，按内容宽 1/2 列排列。
 pub fn ui(ui: &mut egui::Ui) {
-    use crate::theme::{FONT_BODY, FONT_CAPTION};
+    let columns = column_count(ui.available_width());
+    if columns > 1 {
+        ui.columns(columns, |columns| {
+            let layout = column_layout(columns.len());
+            for (column, cards) in columns.iter_mut().zip(layout) {
+                for (index, card) in cards.iter().enumerate() {
+                    if index > 0 {
+                        column.add_space(SPACING_MD);
+                    }
+                    help_card(*card, column);
+                }
+            }
+        });
+    } else {
+        for (index, card) in HelpCard::ALL.iter().enumerate() {
+            if index > 0 {
+                ui.add_space(SPACING_MD);
+            }
+            help_card(*card, ui);
+        }
+    }
+    ui.add_space(SPACING_XL);
+}
 
-    let t = widgets::current_tokens(ui);
+/// 按卡片类型渲染；每张卡片都撑满所在列宽。
+fn help_card(card: HelpCard, ui: &mut egui::Ui) {
+    match card {
+        HelpCard::About => about_card(ui),
+        HelpCard::Shortcuts => {
+            if let Some(section) = sections()
+                .into_iter()
+                .find(|section| section.title == HelpCard::Shortcuts.title())
+            {
+                section_card(ui, &section, true);
+            }
+        }
+        HelpCard::Workspaces => {
+            if let Some(section) = sections()
+                .into_iter()
+                .find(|section| section.title == HelpCard::Workspaces.title())
+            {
+                section_card(ui, &section, false);
+            }
+        }
+        HelpCard::Security => security_card(ui),
+    }
+}
 
-    // 关于卡：产品名 + 版本/平台/构建/界面技术栈。
-    widgets::card_icon(ui, "help-about", IconKind::Help, "PicoKey GUI", |ui| {
-        let rows: Vec<(String, String)> = build_info()
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), value))
-            .collect();
-        widgets::kv_grid(ui, "help-build-info", &rows);
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new("原生 Rust 桌面管理工具（不依赖 Python 运行时）")
-                .size(FONT_CAPTION)
-                .color(t.text_tertiary),
-        );
-    });
+/// 关于卡：产品名 + 版本/平台/构建/界面技术栈。
+fn about_card(ui: &mut egui::Ui) {
+    widgets::card_icon(
+        ui,
+        "help-about",
+        IconKind::Info,
+        HelpCard::About.title(),
+        |ui| {
+            fill(ui);
+            let rows: Vec<(String, String)> = build_info()
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect();
+            widgets::kv_grid(ui, "help-build-info", &rows);
+            ui.add_space(SPACING_XS);
+            let t = widgets::current_tokens(ui);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new("原生 Rust 桌面管理工具（不依赖 Python 运行时）")
+                        .size(FONT_CAPTION)
+                        .color(t.text_tertiary),
+                )
+                .wrap(),
+            );
+        },
+    );
+}
 
-    // 分组卡：快捷键 / 工作区说明等。
-    for section in sections() {
-        ui.add_space(12.0);
-        widgets::card_icon(ui, section.title, section.icon, section.title, |ui| {
-            egui::Grid::new(format!("help-{}", section.title))
-                .num_columns(2)
-                .striped(true)
-                .spacing([24.0, 8.0])
-                .show(ui, |ui| {
-                    for (key, value) in &section.items {
-                        ui.label(
-                            egui::RichText::new(*key)
-                                .size(FONT_BODY)
-                                .strong()
-                                .color(t.text_primary),
-                        );
-                        ui.label(
+/// 快捷键 / 工作区表格卡：两列键值，行距统一；快捷键的键用等宽字体。
+fn section_card(ui: &mut egui::Ui, section: &HelpSection, mono_keys: bool) {
+    widgets::card_icon(ui, section.title, section.icon, section.title, |ui| {
+        fill(ui);
+        let t = widgets::current_tokens(ui);
+        let max_width = ui.available_width();
+        egui::Grid::new(format!("help-{}", section.title))
+            .num_columns(2)
+            .striped(true)
+            .spacing([SPACING_LG, SPACING_SM])
+            .max_col_width(max_width)
+            .show(ui, |ui| {
+                for (key, value) in &section.items {
+                    let mut key_text = egui::RichText::new(*key)
+                        .size(FONT_BODY)
+                        .strong()
+                        .color(t.text_primary);
+                    if mono_keys {
+                        key_text = key_text.monospace();
+                    }
+                    ui.add(egui::Label::new(key_text).wrap());
+                    ui.add(
+                        egui::Label::new(
                             egui::RichText::new(*value)
                                 .size(FONT_BODY)
                                 .color(t.text_secondary),
-                        );
-                        ui.end_row();
-                    }
-                });
-        });
-    }
-
-    // 安全说明卡：项目符号行 13，行距 8。
-    ui.add_space(12.0);
-    widgets::card_icon(ui, "help-security", IconKind::Shield, "安全说明", |ui| {
-        for (index, note) in security_notes().iter().enumerate() {
-            if index > 0 {
-                ui.add_space(8.0);
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    egui::RichText::new("•")
-                        .size(FONT_BODY)
-                        .color(t.text_tertiary),
-                );
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(*note)
-                            .size(FONT_BODY)
-                            .color(t.text_primary),
-                    )
-                    .wrap(),
-                );
+                        )
+                        .wrap(),
+                    );
+                    ui.end_row();
+                }
             });
-        }
     });
+}
 
-    ui.add_space(24.0);
+/// 安全说明卡：项目符号行，行距 8。
+fn security_card(ui: &mut egui::Ui) {
+    widgets::card_icon(
+        ui,
+        "help-security",
+        IconKind::Shield,
+        HelpCard::Security.title(),
+        |ui| {
+            fill(ui);
+            let t = widgets::current_tokens(ui);
+            for (index, note) in security_notes().iter().enumerate() {
+                if index > 0 {
+                    ui.add_space(SPACING_SM);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new("•")
+                            .size(FONT_BODY)
+                            .color(t.text_tertiary),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(*note)
+                                .size(FONT_BODY)
+                                .color(t.text_primary),
+                        )
+                        .wrap(),
+                    );
+                });
+            }
+        },
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn column_count_switches_at_900() {
+        assert_eq!(column_count(0.0), 1);
+        assert_eq!(column_count(899.0), 1);
+        assert_eq!(column_count(899.9), 1);
+        assert_eq!(column_count(900.0), 2);
+        assert_eq!(column_count(1600.0), 2);
+    }
+
+    #[test]
+    fn column_layout_assigns_all_cards_per_breakpoint() {
+        // 共四张卡，标题互不重复。
+        assert_eq!(HelpCard::ALL.len(), 4);
+        for (index, a) in HelpCard::ALL.iter().enumerate() {
+            for b in &HelpCard::ALL[index + 1..] {
+                assert_ne!(a, b);
+                assert_ne!(a.title(), b.title(), "卡片标题应可区分");
+            }
+        }
+
+        let single = column_layout(column_count(899.0));
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0], HelpCard::ALL.to_vec(), "单列时全部纵向堆叠");
+
+        let two = column_layout(column_count(900.0));
+        assert_eq!(two.len(), 2);
+        assert_eq!(two[0], vec![HelpCard::About, HelpCard::Shortcuts]);
+        assert_eq!(two[1], vec![HelpCard::Workspaces, HelpCard::Security]);
+        let total: usize = two.iter().map(Vec::len).sum();
+        assert_eq!(total, HelpCard::ALL.len(), "两列不得丢失或重复卡片");
+    }
+
+    #[test]
+    fn content_items_are_complete() {
+        let sections = sections();
+        let shortcuts = &sections[0].items;
+        for key in ["r", "t", "q"] {
+            assert!(shortcuts.iter().any(|(k, _)| *k == key), "缺少快捷键 {key}");
+        }
+        assert!(shortcuts.iter().any(|(k, _)| *k == "侧栏"));
+        assert_eq!(sections[1].items.len(), 10, "工作区条目应齐全");
+        assert_eq!(security_notes().len(), 6);
+        assert_eq!(build_info().len(), 4);
+    }
 
     #[test]
     fn sections_cover_all_workspaces_and_shortcuts() {

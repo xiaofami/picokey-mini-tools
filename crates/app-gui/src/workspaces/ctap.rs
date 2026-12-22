@@ -478,6 +478,44 @@ pub fn pin_status_rows(
     rows
 }
 
+/// 策略摘要展示的 getInfo 选项（顺序稳定，覆盖 PIN/UV 与配置能力）。
+pub const POLICY_BADGE_KEYS: [&str; 6] = [
+    "alwaysUv",
+    "clientPin",
+    "pinUvAuthToken",
+    "authnrCfg",
+    "credMgmt",
+    "setMinPINLength",
+];
+
+/// 策略摘要徽章：getInfo 关键选项 + resident 剩余槽位（纯数据，UI 负责换行）。
+///
+/// 每个徽章为 `(文本, 色调)`：启用=成功，禁用/未提供=中性，未读取=中性；
+/// resident 剩余槽位用信息色，余量为 0 时用警告色。任何徽章文本都不含 secret。
+pub fn policy_badges(info: Option<&AuthenticatorInfo>) -> Vec<(String, BadgeTone)> {
+    let mut badges = Vec::with_capacity(POLICY_BADGE_KEYS.len() + 1);
+    for key in POLICY_BADGE_KEYS {
+        let (text, tone) = match info {
+            None => (format!("{key} 未知"), BadgeTone::Neutral),
+            Some(info) => match info.options.get(key) {
+                Some(true) => (format!("{key} 启用"), BadgeTone::Success),
+                Some(false) => (format!("{key} 禁用"), BadgeTone::Neutral),
+                None => (format!("{key} 未提供"), BadgeTone::Neutral),
+            },
+        };
+        badges.push((text, tone));
+    }
+    if let Some(info) = info {
+        let (text, tone) = match info.remaining_discoverable_credentials {
+            Some(0) => ("resident 剩余 0".to_owned(), BadgeTone::Warning),
+            Some(count) => (format!("resident 剩余 {count}"), BadgeTone::Info),
+            None => ("resident 剩余 未提供".to_owned(), BadgeTone::Neutral),
+        };
+        badges.push((text, tone));
+    }
+    badges
+}
+
 /// 导出格式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportFormat {
@@ -1188,41 +1226,64 @@ fn retries_tone(retries: u8) -> BadgeTone {
     }
 }
 
-/// PIN 管理页：两栏（左状态卡 + 表单，右策略摘要/提示）；窄窗口退回单栏。
+/// PIN 管理页切两栏的最小内容宽：低于它右栏放不下策略徽章。
+pub const PIN_TWO_COLUMN_MIN_WIDTH: f32 = 900.0;
+/// 两栏时右栏的最小宽度（策略徽章换行的下限）。
+pub const PIN_RIGHT_COLUMN_MIN_WIDTH: f32 = 280.0;
+
+/// PIN 管理页的列宽分配：内容宽 <900 时单栏（`None`），否则两栏 `(左, 右)`。
+///
+/// 两栏先扣除 [`SPACING_MD`] 列间距，再按左 60% / 右 40% 分配；
+/// 右栏不小于 [`PIN_RIGHT_COLUMN_MIN_WIDTH`]，差额从左栏扣除，两栏之和恒为 `total_width - SPACING_MD`。
+pub fn pin_columns(total_width: f32) -> Option<(f32, f32)> {
+    if total_width < PIN_TWO_COLUMN_MIN_WIDTH {
+        return None;
+    }
+    let content = total_width - SPACING_MD;
+    let right = (content * 0.4).max(PIN_RIGHT_COLUMN_MIN_WIDTH);
+    let left = content - right;
+    Some((left, right))
+}
+
+/// 卡片内容撑满所在列宽：卡片不设固定最大宽度，随列宽伸缩。
+fn fill_column(ui: &mut egui::Ui) {
+    ui.set_min_width(ui.available_width());
+}
+
+/// PIN 管理页：≥900 时两栏（左状态卡 + 表单，右策略摘要/提示）；否则单栏纵向堆叠。
 fn ui_pin_tab(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut egui::Ui) {
-    let total = ui.available_width();
-    // 960x640 最小窗口下内容区约 750px：左栏放宽给状态表，右栏只放摘要/提示。
-    if total >= 640.0 {
-        let gap = SPACING_MD;
-        let left_width = (total * 0.62).clamp(360.0, 560.0);
-        let right_width = (total - left_width - gap).max(200.0);
-        ui.horizontal_top(|ui| {
-            // 两栏宽度已精确计算，列间距由 add_space(gap) 提供。
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.vertical(|ui| {
-                ui.set_width(left_width);
-                pin_status_card(state, ui);
+    match pin_columns(ui.available_width()) {
+        Some((left_width, right_width)) => {
+            ui.horizontal_top(|ui| {
+                // 两栏宽度已扣除列间距，这里由 add_space 精确提供间距。
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.vertical(|ui| {
+                    ui.set_width(left_width);
+                    pin_status_card(state, ui);
+                    ui.add_space(SPACING_MD);
+                    pin_form_card(state, device, ui);
+                });
                 ui.add_space(SPACING_MD);
-                pin_form_card(state, device, ui);
+                ui.vertical(|ui| {
+                    ui.set_width(right_width);
+                    pin_side_panel(state, ui);
+                });
             });
-            ui.add_space(gap);
-            ui.vertical(|ui| {
-                ui.set_width(right_width);
-                pin_side_panel(state, ui);
-            });
-        });
-    } else {
-        pin_status_card(state, ui);
-        ui.add_space(SPACING_MD);
-        pin_form_card(state, device, ui);
-        ui.add_space(SPACING_MD);
-        pin_side_panel(state, ui);
+        }
+        None => {
+            pin_status_card(state, ui);
+            ui.add_space(SPACING_MD);
+            pin_form_card(state, device, ui);
+            ui.add_space(SPACING_MD);
+            pin_side_panel(state, ui);
+        }
     }
 }
 
 /// PIN 状态卡：三态徽章 + 重试/锁定 + 完整键值表。
 fn pin_status_card(state: &CtapWorkspace, ui: &mut egui::Ui) {
     crate::widgets::card_icon(ui, "ctap-pin-status", IconKind::Lock, "PIN 状态", |ui| {
+        fill_column(ui);
         let pin_state = state.pin_state();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = SPACING_SM;
@@ -1261,10 +1322,13 @@ fn pin_length_hint(state: &CtapWorkspace, ui: &mut egui::Ui) {
     let (min, max) = pin_length_range(state.info.as_ref());
     let t = crate::widgets::current_tokens(ui);
     ui.add_space(SPACING_XS);
-    ui.label(
-        egui::RichText::new(format!("长度需在 {min}–{max} 位之间。"))
-            .size(FONT_CAPTION)
-            .color(t.text_tertiary),
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(format!("长度需在 {min}–{max} 位之间。"))
+                .size(FONT_CAPTION)
+                .color(t.text_tertiary),
+        )
+        .wrap(),
     );
 }
 
@@ -1278,18 +1342,23 @@ fn pin_form_card(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut eg
                 IconKind::Lock,
                 "PIN 操作",
                 |ui| {
-                    ui.label("尚未读取设备信息，无法判断 PIN 是否已设置。");
+                    fill_column(ui);
+                    ui.add(egui::Label::new("尚未读取设备信息，无法判断 PIN 是否已设置。").wrap());
                     let t = crate::widgets::current_tokens(ui);
-                    ui.label(
-                        egui::RichText::new("请点击上方“刷新设备信息”后重试。")
-                            .size(FONT_CAPTION)
-                            .color(t.text_tertiary),
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new("请点击上方“刷新设备信息”后重试。")
+                                .size(FONT_CAPTION)
+                                .color(t.text_tertiary),
+                        )
+                        .wrap(),
                     );
                 },
             );
         }
         PinState::Set => {
             crate::widgets::card_icon(ui, "ctap-pin-change", IconKind::Lock, "修改 PIN", |ui| {
+                fill_column(ui);
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.y = 10.0;
                     pin_secret_field(ui, "当前 PIN", &mut state.pin, "当前 PIN");
@@ -1307,6 +1376,7 @@ fn pin_form_card(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut eg
         }
         PinState::NotSet => {
             crate::widgets::card_icon(ui, "ctap-pin-set", IconKind::Lock, "设置 PIN", |ui| {
+                fill_column(ui);
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.y = 10.0;
                     pin_secret_field(ui, "新 PIN", &mut state.new_pin, "新 PIN");
@@ -1324,20 +1394,7 @@ fn pin_form_card(state: &mut CtapWorkspace, device: &mut dyn Device, ui: &mut eg
     }
 }
 
-/// 单个 getInfo 选项的摘要徽章（未加载时显示“未知”，缺失显示“未提供”）。
-fn option_badge(ui: &mut egui::Ui, info: Option<&AuthenticatorInfo>, key: &str) {
-    let (text, tone) = match info {
-        None => (format!("{key} 未知"), BadgeTone::Neutral),
-        Some(info) => match info.options.get(key) {
-            Some(true) => (format!("{key} 启用"), BadgeTone::Success),
-            Some(false) => (format!("{key} 禁用"), BadgeTone::Neutral),
-            None => (format!("{key} 未提供"), BadgeTone::Neutral),
-        },
-    };
-    crate::widgets::badge_dot(ui, &text, tone);
-}
-
-/// 右栏：策略摘要（badge）+ 操作提示，填补状态卡旁的空白。
+/// 右栏：策略摘要（badge 逐行换行）+ 操作提示，填补状态卡旁的空白。
 fn pin_side_panel(state: &CtapWorkspace, ui: &mut egui::Ui) {
     crate::widgets::card_icon(
         ui,
@@ -1345,60 +1402,51 @@ fn pin_side_panel(state: &CtapWorkspace, ui: &mut egui::Ui) {
         IconKind::Shield,
         "策略摘要",
         |ui| {
-            let info = state.info.as_ref();
+            fill_column(ui);
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = SPACING_SM;
-                for key in [
-                    "alwaysUv",
-                    "clientPin",
-                    "pinUvAuthToken",
-                    "authnrCfg",
-                    "setMinPINLength",
-                    "credMgmt",
-                ] {
-                    option_badge(ui, info, key);
-                }
-                if let Some(info) = info {
-                    crate::widgets::badge_dot(
-                        ui,
-                        &format!(
-                            "resident 剩余 {}",
-                            info.remaining_discoverable_credentials
-                                .map(|count| count.to_string())
-                                .unwrap_or_else(|| "未提供".to_owned())
-                        ),
-                        BadgeTone::Info,
-                    );
+                // 横向 8、纵向 4：徽章按列宽逐个换行，绝不横向溢出。
+                ui.spacing_mut().item_spacing = egui::vec2(SPACING_SM, SPACING_XS);
+                for (text, tone) in policy_badges(state.info.as_ref()) {
+                    crate::widgets::badge_dot(ui, &text, tone);
                 }
             });
             ui.add_space(6.0);
             let t = crate::widgets::current_tokens(ui);
-            ui.label(
-                egui::RichText::new("这些选项来自 getInfo；完整列表见“策略配置”页签。")
-                    .size(FONT_CAPTION)
-                    .color(t.text_tertiary),
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new("这些选项来自 getInfo；完整列表见“策略配置”页签。")
+                        .size(FONT_CAPTION)
+                        .color(t.text_tertiary),
+                )
+                .wrap(),
             );
         },
     );
 
     ui.add_space(SPACING_MD);
     crate::widgets::card_icon(ui, "ctap-pin-hints", IconKind::Help, "提示", |ui| {
+        fill_column(ui);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = SPACING_SM;
-            ui.label("• PIN 只存在于内存，操作完成后立即清除。");
-            ui.label("• 设置/修改 PIN 可能需要在设备上触摸确认。");
+            ui.add(egui::Label::new("• PIN 只存在于内存，操作完成后立即清除。").wrap());
+            ui.add(egui::Label::new("• 设置/修改 PIN 可能需要在设备上触摸确认。").wrap());
             if state
                 .retries
                 .and_then(|retries| retries.power_cycle_state)
                 .is_some()
             {
                 let tokens = crate::widgets::current_tokens(ui);
-                ui.colored_label(
-                    tokens.danger,
-                    "• 设备已锁定：需断电重启（power cycle）后才能继续尝试。",
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(
+                            "• 设备已锁定：需断电重启（power cycle）后才能继续尝试。",
+                        )
+                        .color(tokens.danger),
+                    )
+                    .wrap(),
                 );
             } else {
-                ui.label("• 剩余重试为 0 时会被锁定，需要断电重启。");
+                ui.add(egui::Label::new("• 剩余重试为 0 时会被锁定，需要断电重启。").wrap());
             }
         });
     });
@@ -1878,6 +1926,7 @@ fn ui_passkey_export(state: &mut CtapWorkspace, ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::SPACING_LG;
     use core_ctap::{sample_resident, CtapError, FakeCall, FakeDevice, ResidentRp};
 
     /// 统计 FakeDevice 记录的某类调用次数（调用日志不含敏感内容）。
@@ -2286,6 +2335,94 @@ mod tests {
         assert_eq!(retries_tone(3), BadgeTone::Warning);
         assert_eq!(retries_tone(1), BadgeTone::Warning);
         assert_eq!(retries_tone(0), BadgeTone::Danger);
+    }
+
+    // -- PIN 管理页布局与策略摘要 -------------------------------------------
+
+    #[test]
+    fn pin_columns_switch_to_two_columns_at_900() {
+        assert!(pin_columns(700.0).is_none(), "中等窗口应保持单栏堆叠");
+        assert!(pin_columns(899.0).is_none());
+        assert!(pin_columns(PIN_TWO_COLUMN_MIN_WIDTH - 1.0).is_none());
+
+        let (left, right) = pin_columns(900.0).expect("900 应切换两栏");
+        assert!(right >= PIN_RIGHT_COLUMN_MIN_WIDTH);
+        assert!((left + right + SPACING_MD - 900.0).abs() < 0.01);
+
+        let (left, right) = pin_columns(1000.0).expect("1000 应为两栏");
+        assert!(right >= PIN_RIGHT_COLUMN_MIN_WIDTH, "右栏不得窄于 280");
+        let content = 1000.0 - SPACING_MD;
+        assert!((left - content * 0.6).abs() < 0.01, "左栏应为 60%");
+        assert!((right - content * 0.4).abs() < 0.01, "右栏应为 40%");
+        assert!(left > right);
+    }
+
+    #[test]
+    fn policy_badges_cover_info_fields_and_resident_slots() {
+        let mut info = sample_info();
+        info.options.insert("clientPin".to_owned(), true);
+        info.options.insert("pinUvAuthToken".to_owned(), false);
+        info.remaining_discoverable_credentials = Some(7);
+
+        let badges = policy_badges(Some(&info));
+        let badge = |key: &str| {
+            badges
+                .iter()
+                .find(|(text, _)| text.starts_with(key))
+                .map(|(text, tone)| (text.as_str(), *tone))
+                .unwrap_or_else(|| panic!("缺少徽章：{key}"))
+        };
+        for key in POLICY_BADGE_KEYS {
+            badge(key); // 六个 getInfo 字段全部出现
+        }
+        assert_eq!(badge("alwaysUv"), ("alwaysUv 启用", BadgeTone::Success));
+        assert_eq!(badge("clientPin"), ("clientPin 启用", BadgeTone::Success));
+        assert_eq!(
+            badge("pinUvAuthToken"),
+            ("pinUvAuthToken 禁用", BadgeTone::Neutral)
+        );
+        assert_eq!(badge("authnrCfg"), ("authnrCfg 未提供", BadgeTone::Neutral));
+        assert_eq!(
+            badge("setMinPINLength"),
+            ("setMinPINLength 未提供", BadgeTone::Neutral)
+        );
+        assert_eq!(badge("credMgmt"), ("credMgmt 启用", BadgeTone::Success));
+        assert_eq!(badge("resident"), ("resident 剩余 7", BadgeTone::Info));
+
+        // 槽位耗尽时升级为警告色。
+        info.remaining_discoverable_credentials = Some(0);
+        assert!(policy_badges(Some(&info))
+            .iter()
+            .any(|(text, tone)| text == "resident 剩余 0" && *tone == BadgeTone::Warning));
+
+        // 未读取设备信息：只显示“未知”，不编造启用/禁用。
+        let unknown = policy_badges(None);
+        assert_eq!(unknown.len(), POLICY_BADGE_KEYS.len());
+        assert!(unknown
+            .iter()
+            .all(|(text, tone)| { text.ends_with("未知") && *tone == BadgeTone::Neutral }));
+    }
+
+    #[test]
+    fn policy_badge_texts_fit_the_minimum_right_column() {
+        let mut info = sample_info();
+        info.remaining_discoverable_credentials = Some(32);
+        let badges = policy_badges(Some(&info));
+
+        // 右栏 280 减去卡片内边距、徽章胶囊内边距、圆点与间距 = 文本预算。
+        let chrome =
+            2.0 * SPACING_LG + 2.0 * SPACING_SM + crate::widgets::BADGE_DOT_DIAMETER + SPACING_XS;
+        let budget = PIN_RIGHT_COLUMN_MIN_WIDTH - chrome;
+        assert!(budget > 0.0);
+
+        for (text, _) in &badges {
+            // 每个字符按 1em 估算：中英混排宽度的保守上界，保证横向不溢出。
+            let upper = text.chars().count() as f32 * FONT_CAPTION;
+            assert!(
+                upper <= budget,
+                "徽章“{text}”最坏宽度 {upper} 超过右栏文本预算 {budget}"
+            );
+        }
     }
 
     // -- PIN 三态与自动加载 --------------------------------------------------

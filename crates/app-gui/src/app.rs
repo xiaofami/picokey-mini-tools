@@ -450,17 +450,16 @@ pub fn breadcrumb_segments(
     (group, workspace.label())
 }
 
-/// 状态栏三段内容（规格 8.4）：
-/// 左 = 最近操作，中 = 上下文提示，右 = 后端徽章 + 版本 + 主题名。
+/// 状态栏内容（规格 8.4）：
+/// 左 = 最近操作，右 = 后端徽章 + 版本 + 主题名；中间留空（快捷键提示见帮助页）。
 pub fn status_bar_data(
     left: &str,
-    center: &str,
     backend: (usize, usize),
     theme: ThemeMode,
     version: &str,
 ) -> StatusBarContent {
     let (real, total) = backend;
-    StatusBarContent::new(left, center, "")
+    StatusBarContent::new(left, "", "")
         .backend(backend_badge_text(real, total), backend_tone(real, total))
         .footer(format!("v{version}"), theme.label())
 }
@@ -1008,17 +1007,11 @@ impl PicoKeyApp {
         );
     }
 
-    /// 底部状态栏（规格 8.4）：三段 = 最近操作 / 上下文提示 / 后端徽章 + 版本 + 主题。
+    /// 底部状态栏（规格 8.4）：左 = 最近操作，右 = 后端徽章 + 版本 + 主题；中间留空。
     fn render_status_bar(&self, ui: &mut egui::Ui) {
         let mode = self.layout_mode(ui);
-        let compact = mode != SidebarMode::Full;
         let mut content = status_bar_data(
             &self.state.status.left,
-            if compact {
-                ""
-            } else {
-                "r 刷新 · t 主题 · q 退出"
-            },
             self.backend_counts(),
             self.state.theme,
             env!("CARGO_PKG_VERSION"),
@@ -1840,16 +1833,11 @@ mod tests {
     }
 
     #[test]
-    fn status_bar_data_has_three_segments() {
-        let content = status_bar_data(
-            "已刷新",
-            "r 刷新 · t 主题 · q 退出",
-            (2, 4),
-            ThemeMode::Dark,
-            "1.2.3",
-        );
+    fn status_bar_data_has_left_and_right_segments_without_shortcut_hint() {
+        let content = status_bar_data("已刷新", (2, 4), ThemeMode::Dark, "1.2.3");
         assert_eq!(content.left, "已刷新");
-        assert_eq!(content.center, "r 刷新 · t 主题 · q 退出");
+        assert!(content.center.is_empty(), "状态栏中间不应再有快捷键提示");
+        assert!(!content.center.contains("r 刷新"));
         assert_eq!(
             content.backend,
             Some(("后端 2 / 4".to_owned(), BadgeTone::Warning))
@@ -1857,6 +1845,54 @@ mod tests {
         assert_eq!(content.version.as_deref(), Some("v1.2.3"));
         assert_eq!(content.theme_name.as_deref(), Some("深色"));
         assert!(content.right.is_empty());
+    }
+
+    #[test]
+    fn status_bar_renders_fully_at_min_window_size() {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx, ThemeMode::Dark);
+        let app = test_app();
+        let screen = egui::vec2(960.0, 640.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.render_status_bar(ui));
+        output.textures_delta.clear();
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(0.0, screen.y - theme::CONTROL_HEIGHT_STATUSBAR),
+            egui::pos2(screen.x, screen.y),
+        );
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            let rect = clipped.shape.visual_bounding_rect();
+            if !rect.is_finite() {
+                continue; // 空 shape 的包围盒是 NOTHING。
+            }
+            if let egui::Shape::Text(text) = &clipped.shape {
+                assert!(
+                    bar.contains_rect(rect),
+                    "状态栏文字越界：{rect:?} 超出 {bar:?}"
+                );
+                let visible = clipped.clip_rect.intersect(rect);
+                assert!(
+                    (visible.height() - rect.height()).abs() < 0.5,
+                    "状态栏文字被裁切：{rect:?} 可见高度 {}",
+                    visible.height()
+                );
+                texts.push(text.galley.text().to_owned());
+            } else {
+                assert!(
+                    bar.expand(1.0).intersects(rect),
+                    "状态栏装饰图形完全在栏外：{rect:?}"
+                );
+            }
+        }
+        assert!(
+            !texts.iter().any(|text| text.contains("r 刷新")),
+            "状态栏不应显示快捷键提示：{texts:?}"
+        );
+        assert!(texts.iter().any(|text| text.starts_with("v")));
     }
 
     #[test]
