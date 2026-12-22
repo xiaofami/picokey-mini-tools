@@ -13,9 +13,16 @@ hex.workspace = true
 hmac.workspace = true
 sha2.workspace = true
 getrandom = "0.2"
+# 二维码图片导入：纯 Rust 解码（PNG/JPEG 由 image 解码，rqrr 识别 QR）。
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+rqrr = "0.9"
 pcsc = { workspace = true, optional = true }
 
 [features]
 default = []
 # 真实 CCID/PCSC 后端；需要 libpcsclite 头文件，默认关闭。
 device-pcsc = ["dep:pcsc"]
+
+[dev-dependencies]
+# 仅测试用：生成二维码 PNG 以验证解码。
+qrcode = "0.14"

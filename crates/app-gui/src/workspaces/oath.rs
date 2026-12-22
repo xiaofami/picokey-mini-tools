@@ -79,6 +79,10 @@ pub struct OathWorkspace {
     pub counter: u64,
     pub period: u32,
     pub uri: String,
+    /// 二维码图片路径（仅内存，不持久化）。
+    pub qr_image_path: String,
+    /// 二维码导入提示：成功时以“已解析二维码”开头，只含 issuer/account 摘要，绝不含 secret。
+    pub qr_status: String,
     pub credentials: Vec<OathCredential>,
     pub selected: Option<String>,
     pub code: Option<CodeView>,
@@ -109,6 +113,8 @@ impl Default for OathWorkspace {
             counter: 0,
             period: DEFAULT_PERIOD,
             uri: String::new(),
+            qr_image_path: String::new(),
+            qr_status: String::new(),
             credentials: Vec::new(),
             selected: None,
             code: None,
@@ -190,7 +196,70 @@ impl OathWorkspace {
             self.secret.clear();
         }
         self.status = "账户已保存".to_owned();
+        // URI 已被消费，清掉二维码提示，避免仍显示“URI 已填入”。
+        self.qr_status.clear();
         self.refresh_list(card)
+    }
+
+    /// 从二维码图片字节导入 `otpauth://` URI；成功后写入 [`Self::uri`]。
+    ///
+    /// `qr_status` 只展示 issuer/account 摘要，绝不包含 secret；
+    /// 失败时返回中文错误并同步写入 `qr_status`（不做任何日志输出）。
+    pub fn import_qr_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
+        match core_oath::decode_otpauth_from_image(bytes) {
+            Ok(uri) => {
+                let uri = uri.trim().to_owned();
+                self.qr_status = format!("已解析二维码：{}", Self::qr_summary(&uri));
+                self.uri = uri;
+                Ok(())
+            }
+            Err(error) => {
+                let message = format!("二维码导入失败：{error}");
+                self.qr_status = message.clone();
+                Err(message)
+            }
+        }
+    }
+
+    /// 从二维码图片文件导入；路径必须指向普通文件（目录/不存在/不可读都报中文错误）。
+    pub fn import_qr_from_path(&mut self, path: &str) -> Result<(), String> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            let message = "请先填写二维码图片路径（或把图片拖进窗口）".to_owned();
+            self.qr_status = message.clone();
+            return Err(message);
+        }
+        let path = std::path::Path::new(trimmed);
+        match std::fs::metadata(path) {
+            Ok(metadata) if !metadata.is_file() => {
+                let message = format!("无法读取图片：{trimmed} 不是普通文件");
+                self.qr_status = message.clone();
+                return Err(message);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                let message = format!("无法读取图片：{error}");
+                self.qr_status = message.clone();
+                return Err(message);
+            }
+        }
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let message = format!("无法读取图片：{error}");
+                self.qr_status = message.clone();
+                return Err(message);
+            }
+        };
+        self.import_qr_bytes(&bytes)
+    }
+
+    /// 二维码 URI 摘要：只显示类型与 issuer/account，绝不回显 secret。
+    fn qr_summary(uri: &str) -> String {
+        match core_oath::parse_otpauth_uri(uri) {
+            Ok(parsed) => format!("{} {}", parsed.kind.name(), parsed.account_name()),
+            Err(_) => "otpauth URI（字段待检查）".to_owned(),
+        }
     }
 
     /// 由当前表单构造凭据参数（touch 属性随表单传入）。
@@ -515,6 +584,23 @@ pub fn ui<C: CcidCard>(
     ui: &mut egui::Ui,
 ) {
     state.tick(card, clock);
+
+    // 拖拽导入：读取本帧的 drop 事件（只有真的拖入文件才处理），路径只留在内存。
+    let dropped: Vec<std::path::PathBuf> = ui.ctx().input(|input| {
+        input
+            .raw
+            .dropped_files
+            .iter()
+            .map(|file| egui::DroppedFile::path(file.as_ref()).to_path_buf())
+            .filter(|path| !path.as_os_str().is_empty())
+            .collect()
+    });
+    if let Some(path) = dropped.first() {
+        state.qr_image_path = path.display().to_string();
+        let path = state.qr_image_path.clone();
+        let _ = state.import_qr_from_path(&path);
+    }
+
     let t = widgets::current_tokens(ui);
 
     // 摘要卡：版本 / 设备名 / 读卡器 / access code / 算法 / 账户数。
@@ -698,6 +784,30 @@ pub fn ui<C: CcidCard>(
     });
     if state.touch {
         caption(ui, "已启用 touch：写入和使用该账户时需在设备上触摸确认。");
+    }
+    ui.horizontal(|ui| {
+        field_label(ui, "二维码图片");
+        widgets::text_input_sized(
+            ui,
+            &mut state.qr_image_path,
+            "PNG/JPEG 路径，或把图片拖进窗口",
+            360.0,
+        );
+        if widgets::button_secondary(ui, "从二维码导入").clicked() {
+            let path = state.qr_image_path.clone();
+            let _ = state.import_qr_from_path(&path);
+        }
+    });
+    if !state.qr_status.is_empty() {
+        let succeeded = state.qr_status.starts_with("已解析二维码");
+        ui.label(
+            egui::RichText::new(&state.qr_status)
+                .size(FONT_CAPTION)
+                .color(if succeeded { t.success } else { t.warning }),
+        );
+        if succeeded {
+            caption(ui, "URI 已填入，检查后点击添加");
+        }
     }
     ui.horizontal(|ui| {
         field_label(ui, "或 otpauth URI");

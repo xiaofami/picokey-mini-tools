@@ -969,6 +969,139 @@ fn oath_rename_and_delete_paths() {
 }
 
 // ---------------------------------------------------------------------------
+// OATH 二维码导入
+// ---------------------------------------------------------------------------
+
+/// otpauth URI 里的测试 secret；任何提示文本都不得出现它。
+const QR_SECRET: &str = "JBSWY3DPEHPK3PXP";
+
+/// 用 qrcode 生成指定文本的 PNG（4 模块静区、6 倍放大），供二维码导入测试。
+fn qr_png(text: &str) -> Vec<u8> {
+    let code =
+        qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M).unwrap();
+    let width = code.width();
+    let colors = code.to_colors();
+    let scale = 6u32;
+    let quiet = 4u32;
+    let size = (width as u32 + quiet * 2) * scale;
+    let mut img = image::GrayImage::from_pixel(size, size, image::Luma([255]));
+    for y in 0..width {
+        for x in 0..width {
+            if colors[y * width + x] == qrcode::Color::Dark {
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        let px = (quiet + x as u32) * scale + dx;
+                        let py = (quiet + y as u32) * scale + dy;
+                        img.put_pixel(px, py, image::Luma([0]));
+                    }
+                }
+            }
+        }
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageLuma8(img)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .unwrap();
+    out.into_inner()
+}
+
+#[test]
+fn oath_qr_import_fills_uri_without_leaking_secret() {
+    let uri = format!("otpauth://totp/GitHub:alice?secret={QR_SECRET}&issuer=GitHub&algorithm=SHA1&digits=6&period=30");
+    let mut ws = OathWorkspace::default();
+    assert!(ws.qr_image_path.is_empty(), "二维码路径默认应为空");
+
+    ws.import_qr_bytes(&qr_png(&uri)).unwrap();
+    assert_eq!(ws.uri, uri, "解码出的 URI 应原样写入表单");
+    assert!(ws.qr_status.starts_with("已解析二维码"), "{}", ws.qr_status);
+    assert!(ws.qr_status.contains("GitHub"), "{}", ws.qr_status);
+    assert!(ws.qr_status.contains("alice"), "{}", ws.qr_status);
+    assert!(
+        !ws.qr_status.contains(QR_SECRET),
+        "qr_status 不得包含 secret：{}",
+        ws.qr_status
+    );
+}
+
+#[test]
+fn oath_qr_import_rejects_bad_image_and_keeps_uri() {
+    let mut ws = OathWorkspace::default();
+    ws.uri = format!("otpauth://totp/keep?secret={QR_SECRET}");
+    let before = ws.uri.clone();
+
+    let error = ws.import_qr_bytes(b"definitely not an image").unwrap_err();
+    assert!(
+        error.contains("图片") || error.contains("二维码"),
+        "{error}"
+    );
+    assert_eq!(ws.uri, before, "失败时不得改动已填写的 URI");
+    assert!(!ws.qr_status.is_empty(), "失败提示应写入 qr_status");
+    assert!(!ws.qr_status.contains(QR_SECRET));
+}
+
+#[test]
+fn oath_qr_import_rejects_non_otpauth_qr() {
+    let mut ws = OathWorkspace::default();
+    let error = ws
+        .import_qr_bytes(&qr_png("https://example.com/not-otp"))
+        .unwrap_err();
+    assert!(error.contains("otpauth"), "{error}");
+    assert!(ws.uri.is_empty(), "非 otpauth 二维码不得写入 URI");
+    assert!(ws.qr_status.contains("otpauth"), "{}", ws.qr_status);
+}
+
+#[test]
+fn oath_qr_path_validation_and_file_import() {
+    let dir = temp_dir("oath-qr");
+    let mut ws = OathWorkspace::default();
+
+    // 空路径。
+    let error = ws.import_qr_from_path("   ").unwrap_err();
+    assert!(error.contains("路径"), "{error}");
+    assert!(ws.qr_status.contains("路径"));
+
+    // 目录不是普通文件。
+    let error = ws
+        .import_qr_from_path(&dir.display().to_string())
+        .unwrap_err();
+    assert!(error.starts_with("无法读取图片"), "{error}");
+    assert!(ws.qr_status.starts_with("无法读取图片"));
+
+    // 不存在的文件。
+    let missing = dir.join("missing.png");
+    let error = ws
+        .import_qr_from_path(&missing.display().to_string())
+        .unwrap_err();
+    assert!(error.starts_with("无法读取图片"), "{error}");
+
+    // 正常文件：导入成功。
+    let uri = format!("otpauth://totp/Example:bob?secret={QR_SECRET}&issuer=Example");
+    let path = dir.join("qr.png");
+    std::fs::write(&path, qr_png(&uri)).unwrap();
+    ws.import_qr_from_path(&path.display().to_string()).unwrap();
+    assert_eq!(ws.uri, uri);
+    assert!(ws.qr_status.starts_with("已解析二维码"));
+    assert!(!ws.qr_status.contains(QR_SECRET));
+}
+
+#[test]
+fn oath_qr_import_then_add_creates_account() {
+    let mut card = OathCard::new(FakeCard::new());
+    card.connect().unwrap();
+    let mut ws = OathWorkspace::default();
+    ws.connect(&mut card).unwrap();
+
+    let uri = format!("otpauth://totp/GitHub:alice?secret={QR_SECRET}&issuer=GitHub");
+    ws.import_qr_bytes(&qr_png(&uri)).unwrap();
+    ws.add(&mut card).unwrap();
+
+    assert!(ws.uri.is_empty(), "添加成功后 URI 应被清空");
+    assert!(ws.qr_status.is_empty(), "添加成功后二维码提示应清除");
+    assert!(ws.credentials.iter().any(|c| c.name.contains("alice")));
+    assert_eq!(card.card().credential_count(), 1);
+}
+
+// ---------------------------------------------------------------------------
 // PHY
 // ---------------------------------------------------------------------------
 

@@ -12,6 +12,7 @@
 pub mod card;
 pub mod fake;
 pub mod otp;
+pub mod qr;
 #[cfg(feature = "device-pcsc")]
 pub mod transport_pcsc;
 
@@ -24,6 +25,7 @@ pub use otp::{
     decode_base32, decode_secret, hmac, hotp, parse_otpauth_uri, remaining_seconds, sha1, totp,
     totp_step, OathAlgorithm, OathKind, OtpAuthUri,
 };
+pub use qr::decode_otpauth_from_image;
 
 /// 危险操作 reset 的强确认文本（与 Python 参考一致）。
 pub const RESET_CONFIRM_TEXT: &str = "RESET";
@@ -58,6 +60,8 @@ pub enum OathError {
     ConfirmationRequired(&'static str),
     #[error("操作已取消")]
     Cancelled,
+    #[error("二维码解析失败: {0}")]
+    QrCode(String),
     #[error("不支持的算法: {0}")]
     UnsupportedAlgorithm(u8),
 }
