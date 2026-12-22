@@ -546,7 +546,68 @@ pub fn card_icon(
     });
 }
 
-/// 指标卡（矢量图标版）：图标 + 小标题 + 大数值 + 提示 + 色调。
+/// 指标卡（紧凑横版，矢量图标）：左侧语义色圆底图标，右侧标题 + 数值 + 说明。
+///
+/// 返回整卡响应，调用方可据此附加 tooltip（例如完整的提示文本）。
+/// 高度自适应（规格上限见 [`METRIC_CARD_MAX_HEIGHT`]），宽度撑满所在列。
+pub fn metric_card_icon_response(
+    ui: &mut egui::Ui,
+    kind: IconKind,
+    title: &str,
+    value: &str,
+    hint: &str,
+    tone: BadgeTone,
+) -> egui::Response {
+    let t = current_tokens(ui);
+    let accent = badge_fg(tone, t);
+    let bg = badge_bg(tone, t);
+    let inner = metric_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = METRIC_ICON_GAP;
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(METRIC_ICON_BADGE), Sense::hover());
+            let painter = ui.painter();
+            painter.circle_filled(rect.center(), METRIC_ICON_BADGE / 2.0, bg);
+            let icon_rect =
+                egui::Rect::from_center_size(rect.center(), Vec2::splat(icons::ICON_TITLE));
+            icons::paint_icon(painter, icon_rect, kind, accent);
+
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(title)
+                            .size(METRIC_TITLE_FONT)
+                            .color(t.text_secondary),
+                    )
+                    .truncate(),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(value)
+                            .size(METRIC_VALUE_FONT)
+                            .strong()
+                            .color(accent),
+                    )
+                    .truncate(),
+                );
+                if !hint.is_empty() {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(hint)
+                                .size(FONT_CAPTION)
+                                .color(t.text_tertiary),
+                        )
+                        .truncate(),
+                    );
+                }
+            });
+        });
+    });
+    inner.response
+}
+
+/// 指标卡（矢量图标版，兼容旧签名）：见 [`metric_card_icon_response`]。
 pub fn metric_card_icon(
     ui: &mut egui::Ui,
     kind: IconKind,
@@ -555,36 +616,7 @@ pub fn metric_card_icon(
     hint: &str,
     tone: BadgeTone,
 ) {
-    let t = current_tokens(ui);
-    let accent = badge_fg(tone, t);
-    metric_frame(t).show(ui, |ui| {
-        ui.set_min_width(METRIC_CARD_MIN_WIDTH);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = METRIC_ICON_GAP;
-            icons::icon(ui, kind, ICON_METRIC_SIZE, accent);
-            ui.label(
-                RichText::new(title)
-                    .size(FONT_CAPTION)
-                    .color(t.text_secondary),
-            );
-        });
-        ui.label(
-            RichText::new(value)
-                .size(FONT_METRIC)
-                .strong()
-                .color(accent),
-        );
-        if !hint.is_empty() {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(hint)
-                        .size(FONT_CAPTION)
-                        .color(t.text_tertiary),
-                )
-                .truncate(),
-            );
-        }
-    });
+    let _ = metric_card_icon_response(ui, kind, title, value, hint, tone);
 }
 
 /// 分区标题（矢量图标版）：图标 + 标题 + 次要说明。
@@ -2707,12 +2739,20 @@ pub fn with_tooltip(response: egui::Response, text: &str) -> egui::Response {
 
 /// 指标卡最小宽度（规格 6.14）。
 pub const METRIC_CARD_MIN_WIDTH: f32 = 180.0;
-/// 指标卡最小高度（规格 6.14）。
-pub const METRIC_CARD_MIN_HEIGHT: f32 = 96.0;
-/// 指标卡内边距（规格 6.14）。
-pub const METRIC_CARD_PADDING: f32 = 14.0;
+/// 指标卡最小高度：紧凑横版的内容约 74，留一点余量。
+pub const METRIC_CARD_MIN_HEIGHT: f32 = 64.0;
+/// 指标卡高度规格上限：横版布局内容自适应，不应超过该值（测试按 ≤80 验收）。
+pub const METRIC_CARD_MAX_HEIGHT: f32 = 76.0;
+/// 指标卡内边距（规格 6.14）：紧凑横版从 14 收到 8。
+pub const METRIC_CARD_PADDING: f32 = 8.0;
 /// 指标卡图标与标题的间距。
-pub const METRIC_ICON_GAP: f32 = 6.0;
+pub const METRIC_ICON_GAP: f32 = 8.0;
+/// 指标卡左侧语义色圆底直径。
+pub const METRIC_ICON_BADGE: f32 = 32.0;
+/// 指标卡标题字号。
+pub const METRIC_TITLE_FONT: f32 = 12.0;
+/// 指标卡数值字号。
+pub const METRIC_VALUE_FONT: f32 = 22.0;
 /// 指标卡网格宽屏断点：≥1000 四列。
 pub const METRIC_GRID_BREAKPOINT: f32 = 1000.0;
 /// 指标卡网格中屏断点：640–1000 两列，低于此值单列。
@@ -3351,7 +3391,8 @@ mod tests {
         assert_eq!(metric_grid_columns(639.0), 1);
         assert_eq!(metric_grid_columns(320.0), 1);
         assert_eq!(METRIC_CARD_MIN_WIDTH, 180.0);
-        assert_eq!(METRIC_CARD_MIN_HEIGHT, 96.0);
+        assert_eq!(METRIC_CARD_MIN_HEIGHT, 64.0);
+        assert_eq!(METRIC_CARD_MAX_HEIGHT, 76.0);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use crate::icons::IconKind;
-use crate::widgets::BadgeTone;
+use crate::widgets::{BadgeTone, EMPTY_VALUE_PLACEHOLDER};
+use core_ctap::{AuthenticatorInfo, DeviceDescriptor};
 
 /// 单项探测状态。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -336,6 +337,93 @@ where
     }
 }
 
+// ---------------------------------------------------------------------------
+// 设备概览与相对时间（仪表盘填充信息）
+// ---------------------------------------------------------------------------
+
+/// 仪表盘“设备概览”卡的数据：只来自设备描述与 getInfo，不含任何 secret。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DeviceOverview {
+    /// 产品名（HID 描述）。
+    pub product: Option<String>,
+    /// 设备路径（如 `/dev/hidraw0`）。
+    pub path: Option<String>,
+    /// `vid:pid`（十六进制，可复制）。
+    pub vid_pid: Option<String>,
+    /// 短固件版本（`major.minor.0`）。
+    pub firmware: Option<String>,
+    /// 短 AAGUID（前 8 字符 + 省略号，悬停显示全文）。
+    pub aaguid_short: Option<String>,
+    /// 完整 AAGUID。
+    pub aaguid_full: Option<String>,
+    /// 支持的 CTAP/FIDO 版本。
+    pub versions: Vec<String>,
+    /// 支持的扩展。
+    pub extensions: Vec<String>,
+}
+
+impl DeviceOverview {
+    /// 从已加载的设备描述与 getInfo 结果映射；任一缺失时对应字段为 `None`。
+    pub fn from_parts(
+        descriptor: Option<&DeviceDescriptor>,
+        info: Option<&AuthenticatorInfo>,
+    ) -> Self {
+        let provided = |value: &str| {
+            let value = value.trim();
+            (!value.is_empty()).then(|| value.to_owned())
+        };
+        Self {
+            product: descriptor.and_then(|descriptor| provided(&descriptor.product)),
+            path: descriptor.and_then(|descriptor| provided(&descriptor.path)),
+            vid_pid: descriptor.map(DeviceDescriptor::vid_pid),
+            firmware: info.and_then(|info| short_firmware(info.firmware_version)),
+            aaguid_short: info.map(|info| short_aaguid(&info.aaguid_hex())),
+            aaguid_full: info.map(AuthenticatorInfo::aaguid_hex),
+            versions: info.map(|info| info.versions.clone()).unwrap_or_default(),
+            extensions: info.map(|info| info.extensions.clone()).unwrap_or_default(),
+        }
+    }
+
+    /// 基本信息行（产品名/路径）；缺失值统一为占位文本。
+    pub fn info_rows(&self) -> Vec<(&'static str, &str)> {
+        vec![
+            (
+                "产品名",
+                self.product.as_deref().unwrap_or(EMPTY_VALUE_PLACEHOLDER),
+            ),
+            (
+                "路径",
+                self.path.as_deref().unwrap_or(EMPTY_VALUE_PLACEHOLDER),
+            ),
+        ]
+    }
+
+    /// 是否完全没有任何设备数据（全部字段缺失）。
+    pub fn is_empty(&self) -> bool {
+        self.product.is_none()
+            && self.path.is_none()
+            && self.vid_pid.is_none()
+            && self.firmware.is_none()
+            && self.aaguid_short.is_none()
+            && self.versions.is_empty()
+            && self.extensions.is_empty()
+    }
+}
+
+/// 相对时间文本（最近操作列表用）：刚刚 / N 秒前 / N 分钟前 / N 小时前 / N 天前。
+///
+/// 时钟回拨（`then > now`）按“刚刚”处理，不产生负数。
+pub fn relative_time(now: u64, then: u64) -> String {
+    let delta = now.saturating_sub(then);
+    match delta {
+        0..=9 => "刚刚".to_owned(),
+        10..=59 => format!("{delta} 秒前"),
+        60..=3599 => format!("{} 分钟前", delta / 60),
+        3600..=86_399 => format!("{} 小时前", delta / 3600),
+        _ => format!("{} 天前", delta / 86_400),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -627,5 +715,62 @@ mod tests {
             assert!(!card.detail.is_empty(), "{} 缺少说明", card.title);
             assert!(!card.hint.is_empty(), "{} 缺少提示", card.title);
         }
+    }
+
+    #[test]
+    fn device_overview_maps_descriptor_and_info() {
+        let descriptor = DeviceDescriptor {
+            product: "PicoKey".to_owned(),
+            path: "/dev/hidraw0".to_owned(),
+            vendor_id: 0x1209,
+            product_id: 0x0001,
+        };
+        let info = AuthenticatorInfo {
+            firmware_version: Some(0x0802),
+            versions: vec!["FIDO_2_0".to_owned(), "FIDO_2_1".to_owned()],
+            extensions: vec!["hmac-secret".to_owned()],
+            ..AuthenticatorInfo::default()
+        };
+        let overview = DeviceOverview::from_parts(Some(&descriptor), Some(&info));
+        assert_eq!(overview.product.as_deref(), Some("PicoKey"));
+        assert_eq!(overview.path.as_deref(), Some("/dev/hidraw0"));
+        assert_eq!(overview.vid_pid.as_deref(), Some("1209:0001"));
+        assert_eq!(overview.firmware.as_deref(), Some("8.2.0"));
+        assert!(overview.aaguid_short.as_deref().unwrap().ends_with('…'));
+        assert_eq!(overview.aaguid_full.as_deref().unwrap().len(), 32);
+        assert_eq!(overview.versions, ["FIDO_2_0", "FIDO_2_1"]);
+        assert_eq!(overview.extensions, ["hmac-secret"]);
+        assert!(!overview.is_empty());
+
+        // 缺失数据：全部为 None/空，行使用占位文本。
+        let empty = DeviceOverview::from_parts(None, None);
+        assert!(empty.is_empty());
+        assert!(empty.versions.is_empty());
+        let rows = empty.info_rows();
+        assert_eq!(rows.len(), 2);
+        for (_, value) in rows {
+            assert_eq!(value, EMPTY_VALUE_PLACEHOLDER);
+        }
+
+        // 空字符串也按缺失处理。
+        let blank = DeviceDescriptor::default();
+        let overview = DeviceOverview::from_parts(Some(&blank), None);
+        assert_eq!(overview.product, None);
+        assert_eq!(overview.path, None);
+    }
+
+    #[test]
+    fn relative_time_buckets() {
+        assert_eq!(relative_time(100, 100), "刚刚");
+        assert_eq!(relative_time(109, 100), "刚刚");
+        assert_eq!(relative_time(110, 100), "10 秒前");
+        assert_eq!(relative_time(159, 100), "59 秒前");
+        assert_eq!(relative_time(160, 100), "1 分钟前");
+        assert_eq!(relative_time(3_699, 100), "59 分钟前");
+        assert_eq!(relative_time(3_700, 100), "1 小时前");
+        assert_eq!(relative_time(86_499, 100), "23 小时前");
+        assert_eq!(relative_time(86_500, 100), "1 天前");
+        // 时钟回拨不产生负数。
+        assert_eq!(relative_time(0, 100), "刚刚");
     }
 }

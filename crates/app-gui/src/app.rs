@@ -6,11 +6,12 @@ use crate::notifications::{Notification, NotificationRing, NotifyLevel};
 use crate::state::SystemClock;
 use crate::theme::{
     self, LayoutBreakpoints, ThemeMode, FONT_APP_TITLE, FONT_BODY, FONT_CAPTION, FONT_GROUP,
-    FONT_METRIC, FONT_PAGE_TITLE, SPACING_2XL, SPACING_LG, SPACING_MD, SPACING_SM, SPACING_XL,
+    FONT_LABEL, FONT_PAGE_TITLE, SPACING_2XL, SPACING_LG, SPACING_MD, SPACING_SM, SPACING_XL,
     SPACING_XS,
 };
 use crate::widgets::{self, BadgeTone, ConfirmDialog, StatusBarContent, StatusBarState};
 use crate::workspaces::{self, BackendProbeSource, WorkspaceDeps, Workspaces};
+use std::collections::VecDeque;
 
 /// 工作区路由。顺序即路由索引（[`Workspace::ALL`]），必须保持稳定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -486,12 +487,20 @@ impl ToastState {
     }
 }
 
+/// 通知 ring 的容量（“最近操作”时间戳队列与之同步）。
+pub const NOTIFICATION_CAPACITY: usize = 100;
+
 /// 应用状态（可测试）。
 pub struct AppState {
     pub active: Workspace,
     pub theme: ThemeMode,
     pub dashboard: DashboardSnapshot,
     pub notifications: NotificationRing,
+    /// 与 `notifications` 一一对应的 unix 时间戳（仪表盘“最近操作”的时间列）。
+    ///
+    /// 通知 ring 本身不携带时间；这里在 app 层记录并在容量满时同步丢弃最旧项。
+    /// 长度不一致时（例如测试直接向 ring 推送）时间显示为占位符。
+    pub notification_times: VecDeque<u64>,
     pub logs: NotificationRing,
     pub status: StatusBarState,
     pub breakpoints: LayoutBreakpoints,
@@ -507,7 +516,8 @@ impl Default for AppState {
             active: Workspace::Dashboard,
             theme: ThemeMode::default(),
             dashboard: DashboardSnapshot::default(),
-            notifications: NotificationRing::new(100),
+            notifications: NotificationRing::new(NOTIFICATION_CAPACITY),
+            notification_times: VecDeque::new(),
             logs: NotificationRing::new(500),
             status: StatusBarState::default(),
             breakpoints: LayoutBreakpoints::default(),
@@ -519,6 +529,23 @@ impl Default for AppState {
 }
 
 impl AppState {
+    /// 记录一条通知的时间戳，并与通知 ring 同步丢弃最旧项。
+    fn record_notification_time(&mut self, now: u64) {
+        if self.notification_times.len() >= NOTIFICATION_CAPACITY {
+            self.notification_times.pop_front();
+        }
+        self.notification_times.push_back(now);
+    }
+
+    /// 倒数第 `rev_index` 条（0 = 最新）通知的 unix 时间；时间戳缺失时为 `None`。
+    pub fn notification_time(&self, rev_index: usize) -> Option<u64> {
+        if self.notification_times.len() != self.notifications.len() {
+            return None;
+        }
+        let index = self.notification_times.len().checked_sub(1 + rev_index)?;
+        self.notification_times.get(index).copied()
+    }
+
     pub fn navigate(&mut self, to: Workspace) {
         if self.active != to {
             self.active = to;
@@ -556,7 +583,16 @@ impl AppState {
         let msg: String = message.into();
         self.logs.push(level, msg.clone());
         self.notifications.push(level, msg);
+        self.record_notification_time(unix_now());
     }
+}
+
+/// 当前 unix 秒；系统时钟异常时退回 0（时间列显示占位）。
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// eframe App。
@@ -599,6 +635,7 @@ impl PicoKeyApp {
             NotifyLevel::Info,
             "欢迎使用 PicoKey GUI。按 r 刷新当前页，按 t 切换主题，按 q 退出。",
         );
+        state.record_notification_time(unix_now());
         let mut app = Self {
             state,
             workspaces: Workspaces::default(),
@@ -1146,6 +1183,91 @@ impl PicoKeyApp {
             });
         }
 
+        // 设备概览卡：把 getInfo 的关键信息铺开，填补指标卡与后续分区之间的空白。
+        let overview = dashboard::DeviceOverview::from_parts(
+            self.workspaces.device_info.descriptor.as_ref(),
+            self.workspaces.device_info.info.as_ref(),
+        );
+        if !overview.is_empty() {
+            ui.add_space(SPACING_LG);
+            widgets::card_icon(
+                ui,
+                "device-overview",
+                IconKind::Device,
+                "设备概览",
+                |ui| {
+                    egui::Grid::new("device-overview-grid")
+                        .num_columns(2)
+                        .spacing([SPACING_XL, SPACING_SM])
+                        .show(ui, |ui| {
+                            for (key, value) in overview.info_rows() {
+                                ui.label(
+                                    RichText::new(key)
+                                        .size(FONT_LABEL)
+                                        .color(tokens.text_secondary),
+                                );
+                                ui.label(
+                                    RichText::new(value)
+                                        .size(FONT_BODY)
+                                        .color(tokens.text_primary),
+                                );
+                                ui.end_row();
+                            }
+                            if let Some(vid_pid) = &overview.vid_pid {
+                                ui.label(
+                                    RichText::new("VID:PID")
+                                        .size(FONT_LABEL)
+                                        .color(tokens.text_secondary),
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(vid_pid).size(FONT_BODY).monospace());
+                                    if ui.small_button("复制").clicked() {
+                                        ui.ctx().copy_text(vid_pid.clone());
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                            if let Some(firmware) = &overview.firmware {
+                                ui.label(
+                                    RichText::new("固件")
+                                        .size(FONT_LABEL)
+                                        .color(tokens.text_secondary),
+                                );
+                                ui.label(
+                                    RichText::new(firmware)
+                                        .size(FONT_BODY)
+                                        .color(tokens.text_primary),
+                                );
+                                ui.end_row();
+                            }
+                            if let Some(aaguid) = &overview.aaguid_short {
+                                ui.label(
+                                    RichText::new("AAGUID")
+                                        .size(FONT_LABEL)
+                                        .color(tokens.text_secondary),
+                                );
+                                ui.label(RichText::new(aaguid).size(FONT_BODY).monospace())
+                                    .on_hover_text(
+                                        overview.aaguid_full.as_deref().unwrap_or(aaguid.as_str()),
+                                    );
+                                ui.end_row();
+                            }
+                        });
+                    if !overview.versions.is_empty() || !overview.extensions.is_empty() {
+                        ui.add_space(SPACING_SM);
+                        ui.horizontal_wrapped(|ui| {
+                            for version in &overview.versions {
+                                widgets::badge(ui, version, widgets::BadgeTone::Info);
+                            }
+                            for extension in &overview.extensions {
+                                widgets::badge(ui, extension, widgets::BadgeTone::Neutral);
+                            }
+                        });
+                    }
+                },
+            );
+        }
+
         ui.add_space(SPACING_2XL);
         widgets::section_header_icon(ui, IconKind::ChevronRight, "快捷操作", "跳转到常用页面");
         ui.add_space(SPACING_SM);
@@ -1222,56 +1344,15 @@ impl PicoKeyApp {
     ///
     /// `hint` 作为 hover tooltip，避免卡片里堆两行小字被截断。
     fn metric_card_rich(ui: &mut egui::Ui, card: &MetricCard) {
-        const ICON_BADGE: f32 = 36.0;
-        let tokens = widgets::current_tokens(ui);
-        let fg = widgets::badge_fg(card.tone, tokens);
-        let bg = widgets::badge_bg(card.tone, tokens);
-        let inner = widgets::metric_frame(tokens).show(ui, |ui| {
-            ui.set_min_width(widgets::METRIC_CARD_MIN_WIDTH);
-            ui.set_min_height(widgets::METRIC_CARD_MIN_HEIGHT);
-            ui.horizontal(|ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::Vec2::splat(ICON_BADGE), egui::Sense::hover());
-                let painter = ui.painter();
-                painter.circle_filled(rect.center(), ICON_BADGE / 2.0, bg);
-                let icon_rect = egui::Rect::from_center_size(
-                    rect.center(),
-                    egui::Vec2::splat(icons::ICON_TITLE),
-                );
-                icons::paint_icon(painter, icon_rect, card.icon, fg);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&card.title)
-                                .size(FONT_CAPTION)
-                                .color(tokens.text_secondary),
-                        )
-                        .truncate(),
-                    );
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&card.value)
-                                .size(FONT_METRIC)
-                                .strong()
-                                .color(fg),
-                        )
-                        .truncate(),
-                    );
-                    if !card.detail.is_empty() {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&card.detail)
-                                    .size(FONT_CAPTION)
-                                    .color(tokens.text_tertiary),
-                            )
-                            .truncate(),
-                        );
-                    }
-                });
-            });
-        });
-        widgets::with_tooltip(inner.response, &card.hint);
+        let response = widgets::metric_card_icon_response(
+            ui,
+            card.icon,
+            &card.title,
+            &card.value,
+            &card.detail,
+            card.tone,
+        );
+        widgets::with_tooltip(response, &card.hint);
     }
 
     /// 从各工作区收集只读摘要（不触发任何设备访问）。
@@ -2129,5 +2210,204 @@ mod tests {
         // 本机 Vulkan 驱动在 create_surface 时会崩溃，必须固定走 glow（OpenGL）。
         let opts = native_options();
         assert_eq!(opts.renderer, eframe::Renderer::Glow);
+    }
+
+    // -----------------------------------------------------------------------
+    // 密度审查：headless 渲染并测量内容/卡片高度
+    // -----------------------------------------------------------------------
+
+    /// 单张卡片的度量。
+    #[derive(Debug, Clone, PartialEq)]
+    struct CardMetrics {
+        rect: egui::Rect,
+        content_height: f32,
+    }
+
+    /// 一帧 UI 的布局度量。
+    #[derive(Debug, Clone, PartialEq)]
+    struct LayoutMetrics {
+        viewport: egui::Vec2,
+        content_height: f32,
+        max_card_height: f32,
+        fill_ratio: f32,
+        empty_ratio: f32,
+        cards: Vec<CardMetrics>,
+    }
+
+    /// 卡片最小宽度：排除徽章、按钮等小控件背景。
+    const CARD_MIN_WIDTH: f32 = 140.0;
+    /// 卡片最小高度：排除工具条、按钮等单行控件。
+    const CARD_MIN_HEIGHT: f32 = 36.0;
+    /// 卡片高度相对内容高度允许的余量：2×16 内边距 + 2px 描边/舍入。
+    const CARD_CONTENT_SLACK: f32 = 2.0 * SPACING_LG + 2.0;
+
+    fn viewport_rect(width: f32, height: f32) -> egui::Rect {
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))
+    }
+
+    /// 近似“铺满视口”的背景（中央面板底色），不算内容。
+    fn is_viewport_background(rect: egui::Rect, viewport: egui::Rect) -> bool {
+        rect.width() >= viewport.width() * 0.95 && rect.height() >= viewport.height() * 0.95
+    }
+
+    fn same_rect(a: egui::Rect, b: egui::Rect) -> bool {
+        (a.min - b.min).length() < 0.5 && (a.max - b.max).length() < 0.5
+    }
+
+    /// 递归展开 [`egui::Shape::Vec`]：Frame 的背景与阴影常被合并在一个 Vec 里。
+    fn flatten_shape(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    flatten_shape(shape, out);
+                }
+            }
+            other => out.push(other.clone()),
+        }
+    }
+
+    /// 卡片内可见图形/文本的并集高度（近似内容高度）。
+    fn card_content_height(card: egui::Rect, shapes: &[egui::Shape]) -> f32 {
+        let mut bounds = egui::Rect::NOTHING;
+        for shape in shapes {
+            let rect = shape.visual_bounding_rect();
+            if !rect.is_finite() || same_rect(rect, card) {
+                continue;
+            }
+            if card.expand(1.0).contains_rect(rect) {
+                bounds = bounds.union(rect);
+            }
+        }
+        if bounds.is_finite() {
+            bounds.height()
+        } else {
+            0.0
+        }
+    }
+
+    impl LayoutMetrics {
+        fn from_shapes(viewport: egui::Rect, shapes: &[egui::Shape]) -> Self {
+            let mut bounds = egui::Rect::NOTHING;
+            let mut cards = Vec::new();
+            for shape in shapes {
+                let rect = shape.visual_bounding_rect();
+                if !rect.is_finite() || is_viewport_background(rect, viewport) {
+                    continue;
+                }
+                bounds = bounds.union(rect);
+                // 卡片候选：不透明、无模糊（阴影）、足够大的纯色矩形。
+                if let egui::Shape::Rect(rect_shape) = shape {
+                    if rect_shape.blur_width == 0.0
+                        && rect_shape.fill.a() == 255
+                        && rect.width() >= CARD_MIN_WIDTH
+                        && rect.height() >= CARD_MIN_HEIGHT
+                    {
+                        cards.push(CardMetrics {
+                            rect,
+                            content_height: card_content_height(rect, shapes),
+                        });
+                    }
+                }
+            }
+            let content_height = if bounds.is_finite() {
+                bounds.height()
+            } else {
+                0.0
+            };
+            let fill_ratio = if viewport.height() > 0.0 {
+                content_height / viewport.height()
+            } else {
+                0.0
+            };
+            let max_card_height = cards
+                .iter()
+                .map(|card| card.rect.height())
+                .fold(0.0, f32::max);
+            Self {
+                viewport: viewport.size(),
+                content_height,
+                max_card_height,
+                fill_ratio,
+                empty_ratio: (1.0 - fill_ratio).clamp(0.0, 1.0),
+                cards,
+            }
+        }
+    }
+
+    /// 渲染 `width × height` 的 headless UI 并测量布局（跑两帧让布局稳定）。
+    fn measure_ui(width: f32, height: f32, mut build: impl FnMut(&mut egui::Ui)) -> LayoutMetrics {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx, ThemeMode::Dark);
+        let viewport = viewport_rect(width, height);
+        let input = headless_input(width, height);
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(input.clone(), |ui| build(ui));
+            // epaint 的 Drop 断言要求处理纹理增量。
+            output.textures_delta.clear();
+            let mut flat = Vec::new();
+            for clipped in output.shapes {
+                flatten_shape(&clipped.shape, &mut flat);
+            }
+            shapes = flat;
+        }
+        LayoutMetrics::from_shapes(viewport, &shapes)
+    }
+
+    /// 每张卡片的高度不应超过其内容高度 + 内边距。
+    fn assert_cards_fit_content(metrics: &LayoutMetrics, page: &str) {
+        assert!(!metrics.cards.is_empty(), "{page}：没有识别到任何卡片");
+        for card in &metrics.cards {
+            assert!(
+                card.rect.height() <= card.content_height + CARD_CONTENT_SLACK,
+                "{page}：卡片 {:?} 高 {:.1} 超出内容 {:.1} + 内边距 {:.1}",
+                card.rect,
+                card.rect.height(),
+                card.content_height,
+                CARD_CONTENT_SLACK
+            );
+        }
+    }
+
+    #[test]
+    fn metric_cards_are_compact() {
+        let app = test_app();
+        let summary = app.overview_summary();
+        let cards = dashboard::overview_cards(&app.state.dashboard, &summary);
+        for width in [732.0, 1100.0] {
+            let metrics = measure_ui(width, 640.0, |ui| {
+                let columns = widgets::metric_grid_columns(ui.available_width());
+                for (index, row) in cards.chunks(columns).enumerate() {
+                    if index > 0 {
+                        ui.add_space(SPACING_MD);
+                    }
+                    ui.columns(row.len(), |cols| {
+                        for (col, card) in cols.iter_mut().zip(row) {
+                            PicoKeyApp::metric_card_rich(col, card);
+                        }
+                    });
+                }
+            });
+            assert!(
+                metrics.max_card_height <= widgets::METRIC_CARD_MAX_HEIGHT + 2.0,
+                "width={width}：指标卡高 {:.1} 超过上限 {}",
+                metrics.max_card_height,
+                widgets::METRIC_CARD_MAX_HEIGHT
+            );
+            assert_cards_fit_content(&metrics, &format!("指标卡 width={width}"));
+        }
+    }
+
+    #[test]
+    fn dashboard_content_fills_viewport() {
+        for (width, height) in [(960.0, 640.0), (960.0, 760.0)] {
+            let mut app = test_app();
+            let metrics = measure_ui(width, height, |ui| app.render_dashboard(ui));
+            assert!(
+                metrics.fill_ratio >= 0.6,
+                "width={width} height={height}：填充率 {:.2} 过低（页面过稀疏）",
+                metrics.fill_ratio
+            );
+        }
     }
 }
