@@ -678,6 +678,17 @@ fn section_card(state: &mut DeviceInfoState, ui: &mut egui::Ui, section: &InfoSe
     }
 }
 
+/// 六组信息卡的列数：<760 一列、760–1100 两列、≥1100 三列。
+pub fn info_card_columns(available_width: f32) -> usize {
+    if available_width >= 1100.0 {
+        3
+    } else if available_width >= 760.0 {
+        2
+    } else {
+        1
+    }
+}
+
 /// 设备信息页：工具条（刷新/复制/状态）+ 首屏摘要 + 六组折叠卡片。
 pub fn ui(state: &mut DeviceInfoState, device: &mut dyn Device, ui: &mut egui::Ui) {
     state.ensure_loaded(device);
@@ -735,10 +746,11 @@ pub fn ui(state: &mut DeviceInfoState, device: &mut dyn Device, ui: &mut egui::U
 
     ui.add_space(SPACING_MD);
     let sections = state.sections();
-    // 规格 T-E1：六组折叠卡在宽内容区（≥1000）排成两列。
-    if ui.available_width() >= 1000.0 {
-        ui.columns(2, |columns| {
-            let split = sections.len().div_ceil(2);
+    // 六组折叠卡按可用宽度排成 1/2/3 列，窄列内键值自动换行。
+    let column_count = info_card_columns(ui.available_width());
+    if column_count > 1 {
+        ui.columns(column_count, |columns| {
+            let split = sections.len().div_ceil(column_count);
             for (column, chunk) in columns.iter_mut().zip(sections.chunks(split)) {
                 for section in chunk {
                     section_card(state, column, section);
@@ -1071,6 +1083,16 @@ mod tests {
             "{}",
             retries.value
         );
+    }
+
+    #[test]
+    fn info_card_columns_follow_available_width() {
+        assert_eq!(info_card_columns(320.0), 1);
+        assert_eq!(info_card_columns(759.0), 1);
+        assert_eq!(info_card_columns(760.0), 2);
+        assert_eq!(info_card_columns(1099.0), 2);
+        assert_eq!(info_card_columns(1100.0), 3);
+        assert_eq!(info_card_columns(1600.0), 3);
     }
 
     #[test]

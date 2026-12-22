@@ -199,12 +199,43 @@ pub fn environment_badge(
     }
 }
 
-/// 内容区页面内边距（规格 3.2）：宽屏 24，紧凑 16。
-pub fn page_padding(compact: bool) -> f32 {
-    if compact {
-        SPACING_LG
+/// 侧栏三档响应式模式（按窗口宽度）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarMode {
+    /// ≥1200：完整侧栏，文字 + 图标。
+    Full,
+    /// 820–1200：紧凑侧栏，仅图标（hover 显示 tooltip）。
+    Compact,
+    /// <820：隐藏侧栏，顶栏汉堡按钮临时展开覆盖层。
+    Hidden,
+}
+
+/// 宽屏断点：达到后显示完整侧栏。
+pub const SIDEBAR_FULL_WIDTH: f32 = 1200.0;
+/// 中屏断点：低于此值隐藏侧栏。
+pub const SIDEBAR_COMPACT_WIDTH: f32 = 820.0;
+/// 完整侧栏宽度（逻辑像素）。
+pub const SIDEBAR_FULL_WIDTH_PX: f32 = 240.0;
+/// 紧凑侧栏宽度（逻辑像素）。
+pub const SIDEBAR_COMPACT_WIDTH_PX: f32 = 180.0;
+
+/// 宽度 → 侧栏模式（三档断点的纯函数）。
+pub fn sidebar_mode(available_width: f32) -> SidebarMode {
+    if available_width >= SIDEBAR_FULL_WIDTH {
+        SidebarMode::Full
+    } else if available_width >= SIDEBAR_COMPACT_WIDTH {
+        SidebarMode::Compact
     } else {
-        SPACING_XL
+        SidebarMode::Hidden
+    }
+}
+
+/// 内容区页面内边距（规格 3.2）：宽 24 / 中 16 / 窄 12。
+pub fn page_padding(available_width: f32) -> f32 {
+    match sidebar_mode(available_width) {
+        SidebarMode::Full => SPACING_XL,
+        SidebarMode::Compact => SPACING_LG,
+        SidebarMode::Hidden => SPACING_MD,
     }
 }
 
@@ -229,6 +260,28 @@ pub fn top_bar_actions(theme: ThemeMode) -> [(IconKind, &'static str); 2] {
         (IconKind::Refresh, "刷新当前页（r）"),
         (theme_icon, theme_tip),
     ]
+}
+
+/// 窄屏顶栏汉堡按钮：自绘三条横线，不依赖新增图标资源。
+fn hamburger_button(ui: &mut egui::Ui) -> egui::Response {
+    let tokens = widgets::current_tokens(ui);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
+    let color = if response.hovered() {
+        tokens.text_primary
+    } else {
+        tokens.text_secondary
+    };
+    let center = rect.center();
+    for offset in [-5.0, 0.0, 5.0] {
+        ui.painter().hline(
+            (center.x - 7.0)..=(center.x + 7.0),
+            center.y + offset,
+            egui::Stroke::new(1.5, color),
+        );
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("展开导航")
 }
 
 /// 面包屑分段 `(分组名, 页面名)`；紧凑模式隐藏分组名（规格 8.3）。
@@ -290,6 +343,8 @@ pub struct AppState {
     pub logs: NotificationRing,
     pub status: StatusBarState,
     pub breakpoints: LayoutBreakpoints,
+    /// 窄屏（<820）汉堡菜单打开的临时侧栏覆盖层。
+    pub sidebar_overlay_open: bool,
     pub confirm_exit: Option<ConfirmDialog>,
     pub toast: ToastState,
 }
@@ -304,6 +359,7 @@ impl Default for AppState {
             logs: NotificationRing::new(500),
             status: StatusBarState::default(),
             breakpoints: LayoutBreakpoints::default(),
+            sidebar_overlay_open: false,
             confirm_exit: None,
             toast: ToastState::default(),
         }
@@ -492,13 +548,26 @@ impl PicoKeyApp {
         (real, total)
     }
 
-    fn is_compact(&self, ui: &egui::Ui) -> bool {
-        theme::is_compact_layout(ui.ctx().viewport_rect().width(), self.state.breakpoints)
+    /// 当前窗口宽度对应的侧栏模式（三档断点）。
+    fn layout_mode(&self, ui: &egui::Ui) -> SidebarMode {
+        sidebar_mode(ui.ctx().viewport_rect().width())
     }
 
     fn render_sidebar(&mut self, ui: &mut egui::Ui) {
-        let compact = self.is_compact(ui);
-        let width = theme::sidebar_width(ui.ctx().viewport_rect().width(), self.state.breakpoints);
+        let mode = self.layout_mode(ui);
+        if mode == SidebarMode::Hidden {
+            // 窄屏：侧栏不占位，仅在汉堡菜单打开时绘制覆盖层。
+            if self.state.sidebar_overlay_open {
+                self.render_sidebar_overlay(ui);
+            }
+            return;
+        }
+        let compact = mode == SidebarMode::Compact;
+        let width = if compact {
+            SIDEBAR_COMPACT_WIDTH_PX
+        } else {
+            SIDEBAR_FULL_WIDTH_PX
+        };
         let ctx = ui.ctx().clone();
         let tokens = widgets::current_tokens(ui);
         let panel = egui::Panel::left("workspace-nav")
@@ -527,6 +596,37 @@ impl PicoKeyApp {
             panel.response.rect.y_range(),
             egui::Stroke::new(1.0, tokens.border_subtle),
         );
+    }
+
+    /// 窄屏临时侧栏：覆盖在内容区之上的完整导航（不挤压布局）。
+    fn render_sidebar_overlay(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let tokens = widgets::current_tokens(ui);
+        let screen = ctx.content_rect();
+        let top = screen.top() + theme::CONTROL_HEIGHT_TOPBAR;
+        let height = (screen.height() - theme::CONTROL_HEIGHT_TOPBAR).max(240.0);
+        egui::Area::new(egui::Id::unique("sidebar-overlay"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::pos2(screen.left(), top))
+            .show(&ctx, |ui| {
+                egui::Frame::new()
+                    .fill(tokens.surface_1)
+                    .shadow(theme::shadow_card(tokens.is_dark))
+                    .inner_margin(egui::Margin::symmetric(SPACING_MD as i8, SPACING_MD as i8))
+                    .show(ui, |ui| {
+                        ui.set_width(SIDEBAR_FULL_WIDTH_PX - 2.0 * SPACING_MD);
+                        ui.set_height(height - 2.0 * SPACING_MD);
+                        let nav_height =
+                            (ui.available_height() - sidebar_footer_height(false) - SPACING_MD)
+                                .max(120.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("sidebar-overlay-scroll")
+                            .auto_shrink([false, false])
+                            .max_height(nav_height)
+                            .show(ui, |ui| self.sidebar_nav(ui, false, tokens));
+                        self.sidebar_footer(ui, false, &ctx, tokens);
+                    });
+            });
     }
 
     /// 侧栏品牌头、环境徽章与六组导航（可滚动部分）。
@@ -594,6 +694,7 @@ impl PicoKeyApp {
                     };
                     if response.clicked() {
                         self.state.navigate(*workspace);
+                        self.state.sidebar_overlay_open = false;
                     }
                 }
             });
@@ -646,7 +747,8 @@ impl PicoKeyApp {
 
     /// 顶栏（规格 8.3）：面包屑（图标 16 + 分组 11.5 + › + 页面名 13/600）+ 右侧图标按钮。
     fn render_top_bar(&mut self, ui: &mut egui::Ui) {
-        let compact = self.is_compact(ui);
+        let mode = self.layout_mode(ui);
+        let compact = mode != SidebarMode::Full;
         let ctx = ui.ctx().clone();
         let tokens = widgets::current_tokens(ui);
         let panel = egui::Panel::top("top-bar")
@@ -658,6 +760,10 @@ impl PicoKeyApp {
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
+                    // 窄屏：汉堡按钮临时展开侧栏覆盖层。
+                    if mode == SidebarMode::Hidden && hamburger_button(ui).clicked() {
+                        self.state.sidebar_overlay_open = !self.state.sidebar_overlay_open;
+                    }
                     icons::icon(
                         ui,
                         workspace_icon(self.state.active),
@@ -706,8 +812,9 @@ impl PicoKeyApp {
 
     /// 底部状态栏（规格 8.4）：三段 = 最近操作 / 上下文提示 / 后端徽章 + 版本 + 主题。
     fn render_status_bar(&self, ui: &mut egui::Ui) {
-        let compact = self.is_compact(ui);
-        let content = status_bar_data(
+        let mode = self.layout_mode(ui);
+        let compact = mode != SidebarMode::Full;
+        let mut content = status_bar_data(
             &self.state.status.left,
             if compact {
                 ""
@@ -718,6 +825,11 @@ impl PicoKeyApp {
             self.state.theme,
             env!("CARGO_PKG_VERSION"),
         );
+        // 窄屏只保留最近操作与后端徽章：版本号、主题名属于次要信息。
+        if mode == SidebarMode::Hidden {
+            content.version = None;
+            content.theme_name = None;
+        }
         egui::Panel::bottom("status-bar")
             .exact_size(theme::CONTROL_HEIGHT_STATUSBAR)
             .frame(egui::Frame::new())
@@ -725,8 +837,7 @@ impl PicoKeyApp {
     }
 
     fn render_workspace(&mut self, ui: &mut egui::Ui) {
-        let compact = self.is_compact(ui);
-        let padding = page_padding(compact);
+        let padding = page_padding(ui.ctx().viewport_rect().width());
         let tokens = widgets::current_tokens(ui);
         egui::CentralPanel::default()
             .frame(
@@ -1279,9 +1390,21 @@ mod tests {
 
     #[test]
     fn page_padding_and_sidebar_footer_heights() {
-        assert_eq!(page_padding(false), 24.0);
-        assert_eq!(page_padding(true), 16.0);
+        assert_eq!(page_padding(700.0), 12.0);
+        assert_eq!(page_padding(900.0), 16.0);
+        assert_eq!(page_padding(1200.0), 24.0);
+        assert_eq!(page_padding(1600.0), 24.0);
         assert!(sidebar_footer_height(true) < sidebar_footer_height(false));
+    }
+
+    #[test]
+    fn sidebar_mode_breakpoints() {
+        assert_eq!(sidebar_mode(0.0), SidebarMode::Hidden);
+        assert_eq!(sidebar_mode(819.0), SidebarMode::Hidden);
+        assert_eq!(sidebar_mode(820.0), SidebarMode::Compact);
+        assert_eq!(sidebar_mode(1199.0), SidebarMode::Compact);
+        assert_eq!(sidebar_mode(1200.0), SidebarMode::Full);
+        assert_eq!(sidebar_mode(1600.0), SidebarMode::Full);
     }
 
     #[test]
@@ -1386,6 +1509,45 @@ mod tests {
     }
 
     #[test]
+    fn layout_renders_at_responsive_widths_without_panic() {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx, ThemeMode::Dark);
+        for (width, height) in [
+            (700.0, 640.0),
+            (900.0, 640.0),
+            (1200.0, 760.0),
+            (1600.0, 900.0),
+        ] {
+            let mut app = test_app();
+            app.state.active = Workspace::Dashboard;
+            let mut output = ctx.run_ui(headless_input(width, height), |ui| {
+                app.render_top_bar(ui);
+                app.render_sidebar(ui);
+                app.render_status_bar(ui);
+                app.render_workspace(ui);
+            });
+            // epaint 的 Drop 断言要求处理纹理增量。
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn narrow_sidebar_overlay_renders_headless() {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx, ThemeMode::Dark);
+        let mut app = test_app();
+        app.state.sidebar_overlay_open = true;
+        let mut output = ctx.run_ui(headless_input(700.0, 640.0), |ui| {
+            app.render_top_bar(ui);
+            app.render_sidebar(ui);
+            app.render_status_bar(ui);
+            app.render_workspace(ui);
+        });
+        output.textures_delta.clear();
+        assert!(app.state.sidebar_overlay_open);
+    }
+
+    #[test]
     fn navigate_updates_state_and_log() {
         let mut state = AppState::default();
         state.navigate(Workspace::Oath);
@@ -1400,11 +1562,11 @@ mod tests {
     #[test]
     fn toggle_theme_updates_state() {
         let mut state = AppState::default();
-        assert_eq!(state.theme, ThemeMode::Dark);
+        let initial = state.theme;
         state.toggle_theme();
-        assert_eq!(state.theme, ThemeMode::Light);
+        assert_eq!(state.theme, initial.toggle());
         state.toggle_theme();
-        assert_eq!(state.theme, ThemeMode::Dark);
+        assert_eq!(state.theme, initial);
     }
 
     #[test]

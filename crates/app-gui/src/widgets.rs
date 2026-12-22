@@ -646,20 +646,27 @@ pub fn normalize_kv_rows(rows: &[(String, String)]) -> Vec<(&str, &str)> {
 }
 
 /// 两列键值表（键为次要色小字）。
+///
+/// 列宽上限为当前可用宽度：窄列（设备信息三列卡片等）内长值自动换行而不横向溢出。
 pub fn kv_grid(ui: &mut egui::Ui, id: &str, rows: &[(String, String)]) {
     let t = current_tokens(ui);
+    let max_width = ui.available_width();
     egui::Grid::new(id)
         .num_columns(2)
         .striped(true)
         .spacing([SPACING_LG, SPACING_SM])
+        .max_col_width(max_width)
         .show(ui, |ui| {
             for (key, value) in normalize_kv_rows(rows) {
-                ui.label(
-                    RichText::new(key)
-                        .size(FONT_CAPTION)
-                        .color(t.text_secondary),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(key)
+                            .size(FONT_CAPTION)
+                            .color(t.text_secondary),
+                    )
+                    .wrap(),
                 );
-                ui.label(RichText::new(value).size(FONT_BODY).color(t.text));
+                ui.add(egui::Label::new(RichText::new(value).size(FONT_BODY).color(t.text)).wrap());
                 ui.end_row();
             }
         });
@@ -2649,8 +2656,10 @@ pub const METRIC_CARD_MIN_HEIGHT: f32 = 96.0;
 pub const METRIC_CARD_PADDING: f32 = 14.0;
 /// 指标卡图标与标题的间距。
 pub const METRIC_ICON_GAP: f32 = 6.0;
-/// 指标卡网格断点：≥880 四列，否则两列。
-pub const METRIC_GRID_BREAKPOINT: f32 = 880.0;
+/// 指标卡网格宽屏断点：≥1000 四列。
+pub const METRIC_GRID_BREAKPOINT: f32 = 1000.0;
+/// 指标卡网格中屏断点：640–1000 两列，低于此值单列。
+pub const METRIC_GRID_BREAKPOINT_SINGLE: f32 = 640.0;
 
 /// 指标卡外框：surface-2、圆角 10、padding 14、card 阴影。
 pub fn metric_frame(t: DesignTokens) -> Frame {
@@ -2662,12 +2671,14 @@ pub fn metric_frame(t: DesignTokens) -> Frame {
         .shadow(theme::shadow_card(t.is_dark))
 }
 
-/// 指标卡网格列数（规格 6.14）。
+/// 指标卡网格列数（规格 6.14）：<640 一列、640–1000 两列、≥1000 四列。
 pub fn metric_grid_columns(available_width: f32) -> usize {
     if available_width >= METRIC_GRID_BREAKPOINT {
         4
-    } else {
+    } else if available_width >= METRIC_GRID_BREAKPOINT_SINGLE {
         2
+    } else {
+        1
     }
 }
 
@@ -3267,10 +3278,12 @@ mod tests {
 
     #[test]
     fn metric_grid_breakpoint_matches_spec() {
-        assert_eq!(metric_grid_columns(1200.0), 4);
-        assert_eq!(metric_grid_columns(880.0), 4);
-        assert_eq!(metric_grid_columns(879.0), 2);
-        assert_eq!(metric_grid_columns(320.0), 2);
+        assert_eq!(metric_grid_columns(1600.0), 4);
+        assert_eq!(metric_grid_columns(1000.0), 4);
+        assert_eq!(metric_grid_columns(999.0), 2);
+        assert_eq!(metric_grid_columns(640.0), 2);
+        assert_eq!(metric_grid_columns(639.0), 1);
+        assert_eq!(metric_grid_columns(320.0), 1);
         assert_eq!(METRIC_CARD_MIN_WIDTH, 180.0);
         assert_eq!(METRIC_CARD_MIN_HEIGHT, 96.0);
     }

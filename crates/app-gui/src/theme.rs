@@ -1,10 +1,10 @@
 use egui::{Color32, FontId, TextStyle, Visuals};
 
-/// 主题模式。
+/// 主题模式。默认浅色：商业管理软件常见观感，且白天使用更舒适。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemeMode {
-    Light,
     #[default]
+    Light,
     Dark,
 }
 
@@ -573,41 +573,43 @@ const DARK_PALETTE: V2Palette = V2Palette {
 
 const LIGHT_PALETTE: V2Palette = V2Palette {
     is_dark: false,
-    surface_0: Color32::from_rgb(0xF2, 0xF4, 0xF7),
-    surface_1: Color32::from_rgb(0xFA, 0xFB, 0xFC),
+    // 暖白灰底 + 纯白面板/卡片：柔和、低饱和，接近商业管理软件的浅色观感。
+    surface_0: Color32::from_rgb(0xF7, 0xF8, 0xFA),
+    surface_1: Color32::from_rgb(0xFB, 0xFB, 0xFC),
     surface_2: Color32::WHITE,
     surface_3: Color32::WHITE,
-    border_subtle: Color32::from_rgb(0xE4, 0xE7, 0xEC),
-    border_strong: Color32::from_rgb(0xC9, 0xD0, 0xDB),
-    text_primary: Color32::from_rgb(0x14, 0x18, 0x1F),
-    text_secondary: Color32::from_rgb(0x5A, 0x64, 0x74),
-    text_tertiary: Color32::from_rgb(0x65, 0x6F, 0x7F),
-    text_disabled: Color32::from_rgb(0xB3, 0xBA, 0xC6),
-    accent: Color32::from_rgb(0x1D, 0x5F, 0xD6),
-    accent_hover: Color32::from_rgb(0x1D, 0x4E, 0xD8),
-    accent_active: Color32::from_rgb(0x1E, 0x40, 0xAF),
-    accent_solid: Color32::from_rgb(0x25, 0x63, 0xEB),
-    accent_soft: Color32::from_rgb(0xE8, 0xF0, 0xFE),
+    border_subtle: Color32::from_rgb(0xE3, 0xE7, 0xED),
+    border_strong: Color32::from_rgb(0xD0, 0xD6, 0xDF),
+    text_primary: Color32::from_rgb(0x1F, 0x23, 0x28),
+    text_secondary: Color32::from_rgb(0x5B, 0x64, 0x70),
+    text_tertiary: Color32::from_rgb(0x66, 0x70, 0x85),
+    text_disabled: Color32::from_rgb(0xAE, 0xB6, 0xC2),
+    // 沉稳青绿：低饱和、偏中性，和成功绿区分开。
+    accent: Color32::from_rgb(0x0F, 0x76, 0x6E),
+    accent_hover: Color32::from_rgb(0x11, 0x5E, 0x59),
+    accent_active: Color32::from_rgb(0x13, 0x4E, 0x4A),
+    accent_solid: Color32::from_rgb(0x0F, 0x76, 0x6E),
+    accent_soft: Color32::from_rgb(0xE6, 0xF4, 0xF1),
     on_accent: Color32::WHITE,
-    focus_ring: Color32::from_rgb(0x1D, 0x5F, 0xD6),
-    neutral: Color32::from_rgb(0x5A, 0x64, 0x74),
-    neutral_bg: Color32::from_rgb(0xEE, 0xF0, 0xF3),
-    neutral_border: Color32::from_rgb(0xDD, 0xE1, 0xE7),
-    success: Color32::from_rgb(0x15, 0x80, 0x3D),
-    success_bg: Color32::from_rgb(0xEA, 0xF7, 0xEE),
-    success_border: Color32::from_rgb(0xB7, 0xE4, 0xC4),
-    warning: Color32::from_rgb(0x96, 0x60, 0x0A),
-    warning_bg: Color32::from_rgb(0xFD, 0xF5, 0xE3),
-    warning_border: Color32::from_rgb(0xF0, 0xD9, 0xA8),
-    danger: Color32::from_rgb(0xC6, 0x28, 0x28),
-    danger_bg: Color32::from_rgb(0xFD, 0xEC, 0xEC),
-    danger_border: Color32::from_rgb(0xF5, 0xC2, 0xC2),
-    info: Color32::from_rgb(0x0B, 0x62, 0xB5),
-    info_bg: Color32::from_rgb(0xE8, 0xF3, 0xFC),
-    info_border: Color32::from_rgb(0xBB, 0xDC, 0xF5),
-    danger_solid: Color32::from_rgb(0xC6, 0x28, 0x28),
-    danger_solid_hover: Color32::from_rgb(0xB9, 0x1C, 0x1C),
-    danger_solid_active: Color32::from_rgb(0x99, 0x1B, 0x1B),
+    focus_ring: Color32::from_rgb(0x0F, 0x76, 0x6E),
+    neutral: Color32::from_rgb(0x5B, 0x64, 0x70),
+    neutral_bg: Color32::from_rgb(0xF1, 0xF3, 0xF6),
+    neutral_border: Color32::from_rgb(0xDD, 0xE2, 0xE9),
+    success: Color32::from_rgb(0x17, 0x70, 0x2F),
+    success_bg: Color32::from_rgb(0xEE, 0xF8, 0xF1),
+    success_border: Color32::from_rgb(0xB7, 0xDF, 0xC1),
+    warning: Color32::from_rgb(0x8A, 0x5A, 0x00),
+    warning_bg: Color32::from_rgb(0xFD, 0xF6, 0xE5),
+    warning_border: Color32::from_rgb(0xEF, 0xD9, 0xA6),
+    danger: Color32::from_rgb(0xB4, 0x23, 0x18),
+    danger_bg: Color32::from_rgb(0xFD, 0xF0, 0xEE),
+    danger_border: Color32::from_rgb(0xF2, 0xC6, 0xC1),
+    info: Color32::from_rgb(0x17, 0x5C, 0xD3),
+    info_bg: Color32::from_rgb(0xEB, 0xF2, 0xFC),
+    info_border: Color32::from_rgb(0xC2, 0xD6, 0xF4),
+    danger_solid: Color32::from_rgb(0xB4, 0x23, 0x18),
+    danger_solid_hover: Color32::from_rgb(0x97, 0x17, 0x0F),
+    danger_solid_active: Color32::from_rgb(0x7E, 0x12, 0x0C),
 };
 
 /// 线性混合两个不透明颜色（`strength` 会被夹到 0..=1）。
@@ -762,10 +764,11 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     ctx.set_visuals_of(egui_theme, visuals);
 
     ctx.style_mut_of(egui_theme, |style| {
-        style.spacing.item_spacing = egui::vec2(SPACING_SM, SPACING_SM);
-        style.spacing.button_padding = egui::vec2(10.0, 6.0);
+        // 留白（4px 节奏）：全局间距放到 12，按钮 16×8，窗口边距 20，让界面更有呼吸感。
+        style.spacing.item_spacing = egui::vec2(SPACING_MD, SPACING_MD);
+        style.spacing.button_padding = egui::vec2(SPACING_LG, SPACING_SM);
         style.spacing.interact_size.y = CONTROL_HEIGHT_INPUT;
-        style.spacing.window_margin = egui::Margin::same(SPACING_LG as i8);
+        style.spacing.window_margin = egui::Margin::same(SPACING_2XL as i8);
         style.spacing.menu_margin = egui::Margin::same(SPACING_SM as i8);
         style.spacing.indent = SPACING_LG;
         style.spacing.icon_width = CHECKBOX_SIZE;
@@ -857,6 +860,12 @@ mod tests {
         let (la, lb) = (relative_luminance(a), relative_luminance(b));
         let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
         (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn default_theme_mode_is_light() {
+        assert_eq!(ThemeMode::default(), ThemeMode::Light);
+        assert!(!ThemeMode::default().is_dark());
     }
 
     #[test]
@@ -988,58 +997,58 @@ mod tests {
         let t = tokens(ThemeMode::Light);
         assert!(!t.is_dark);
 
-        // Surface。
-        assert_eq!(t.surface_0, rgb(0xF2, 0xF4, 0xF7));
-        assert_eq!(t.surface_1, rgb(0xFA, 0xFB, 0xFC));
+        // Surface：暖白灰窗口底 + 近白面板 + 纯白卡片/输入框。
+        assert_eq!(t.surface_0, rgb(0xF7, 0xF8, 0xFA));
+        assert_eq!(t.surface_1, rgb(0xFB, 0xFB, 0xFC));
         assert_eq!(t.surface_2, Color32::WHITE);
         assert_eq!(t.surface_3, Color32::WHITE);
 
-        // Border / focus。
-        assert_eq!(t.border_subtle, rgb(0xE4, 0xE7, 0xEC));
-        assert_eq!(t.border_strong, rgb(0xC9, 0xD0, 0xDB));
-        assert_eq!(t.focus_ring, rgb(0x1D, 0x5F, 0xD6));
+        // Border / focus：低对比柔和描边。
+        assert_eq!(t.border_subtle, rgb(0xE3, 0xE7, 0xED));
+        assert_eq!(t.border_strong, rgb(0xD0, 0xD6, 0xDF));
+        assert_eq!(t.focus_ring, rgb(0x0F, 0x76, 0x6E));
 
         // Text。
-        assert_eq!(t.text_primary, rgb(0x14, 0x18, 0x1F));
-        assert_eq!(t.text_secondary, rgb(0x5A, 0x64, 0x74));
-        assert_eq!(t.text_tertiary, rgb(0x65, 0x6F, 0x7F));
-        assert_eq!(t.text_disabled, rgb(0xB3, 0xBA, 0xC6));
+        assert_eq!(t.text_primary, rgb(0x1F, 0x23, 0x28));
+        assert_eq!(t.text_secondary, rgb(0x5B, 0x64, 0x70));
+        assert_eq!(t.text_tertiary, rgb(0x66, 0x70, 0x85));
+        assert_eq!(t.text_disabled, rgb(0xAE, 0xB6, 0xC2));
 
-        // Accent。
-        assert_eq!(t.accent, rgb(0x1D, 0x5F, 0xD6));
-        assert_eq!(t.accent_hover, rgb(0x1D, 0x4E, 0xD8));
-        assert_eq!(t.accent_active, rgb(0x1E, 0x40, 0xAF));
-        assert_eq!(t.accent_solid, rgb(0x25, 0x63, 0xEB));
-        assert_eq!(t.accent_soft, rgb(0xE8, 0xF0, 0xFE));
+        // Accent：沉稳青绿。
+        assert_eq!(t.accent, rgb(0x0F, 0x76, 0x6E));
+        assert_eq!(t.accent_hover, rgb(0x11, 0x5E, 0x59));
+        assert_eq!(t.accent_active, rgb(0x13, 0x4E, 0x4A));
+        assert_eq!(t.accent_solid, rgb(0x0F, 0x76, 0x6E));
+        assert_eq!(t.accent_soft, rgb(0xE6, 0xF4, 0xF1));
         assert_eq!(t.on_accent, Color32::WHITE);
 
         // 语义色：neutral。
-        assert_eq!(t.neutral, rgb(0x5A, 0x64, 0x74));
-        assert_eq!(t.neutral_bg, rgb(0xEE, 0xF0, 0xF3));
-        assert_eq!(t.neutral_border, rgb(0xDD, 0xE1, 0xE7));
+        assert_eq!(t.neutral, rgb(0x5B, 0x64, 0x70));
+        assert_eq!(t.neutral_bg, rgb(0xF1, 0xF3, 0xF6));
+        assert_eq!(t.neutral_border, rgb(0xDD, 0xE2, 0xE9));
 
         // 语义色：success。
-        assert_eq!(t.success, rgb(0x15, 0x80, 0x3D));
-        assert_eq!(t.success_bg, rgb(0xEA, 0xF7, 0xEE));
-        assert_eq!(t.success_border, rgb(0xB7, 0xE4, 0xC4));
+        assert_eq!(t.success, rgb(0x17, 0x70, 0x2F));
+        assert_eq!(t.success_bg, rgb(0xEE, 0xF8, 0xF1));
+        assert_eq!(t.success_border, rgb(0xB7, 0xDF, 0xC1));
 
         // 语义色：warning。
-        assert_eq!(t.warning, rgb(0x96, 0x60, 0x0A));
-        assert_eq!(t.warning_bg, rgb(0xFD, 0xF5, 0xE3));
-        assert_eq!(t.warning_border, rgb(0xF0, 0xD9, 0xA8));
+        assert_eq!(t.warning, rgb(0x8A, 0x5A, 0x00));
+        assert_eq!(t.warning_bg, rgb(0xFD, 0xF6, 0xE5));
+        assert_eq!(t.warning_border, rgb(0xEF, 0xD9, 0xA6));
 
         // 语义色：danger。
-        assert_eq!(t.danger, rgb(0xC6, 0x28, 0x28));
-        assert_eq!(t.danger_bg, rgb(0xFD, 0xEC, 0xEC));
-        assert_eq!(t.danger_border, rgb(0xF5, 0xC2, 0xC2));
-        assert_eq!(t.danger_solid, rgb(0xC6, 0x28, 0x28));
-        assert_eq!(t.danger_solid_hover, rgb(0xB9, 0x1C, 0x1C));
-        assert_eq!(t.danger_solid_active, rgb(0x99, 0x1B, 0x1B));
+        assert_eq!(t.danger, rgb(0xB4, 0x23, 0x18));
+        assert_eq!(t.danger_bg, rgb(0xFD, 0xF0, 0xEE));
+        assert_eq!(t.danger_border, rgb(0xF2, 0xC6, 0xC1));
+        assert_eq!(t.danger_solid, rgb(0xB4, 0x23, 0x18));
+        assert_eq!(t.danger_solid_hover, rgb(0x97, 0x17, 0x0F));
+        assert_eq!(t.danger_solid_active, rgb(0x7E, 0x12, 0x0C));
 
         // 语义色：info。
-        assert_eq!(t.info, rgb(0x0B, 0x62, 0xB5));
-        assert_eq!(t.info_bg, rgb(0xE8, 0xF3, 0xFC));
-        assert_eq!(t.info_border, rgb(0xBB, 0xDC, 0xF5));
+        assert_eq!(t.info, rgb(0x17, 0x5C, 0xD3));
+        assert_eq!(t.info_bg, rgb(0xEB, 0xF2, 0xFC));
+        assert_eq!(t.info_border, rgb(0xC2, 0xD6, 0xF4));
     }
 
     #[test]
@@ -1182,6 +1191,36 @@ mod tests {
                 assert!(
                     ratio >= 4.5,
                     "{mode:?} danger-solid {state} 白字对比度 {ratio:.2} < 4.5"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn accent_text_is_readable_on_soft_surface() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let t = tokens(mode);
+            let ratio = contrast_ratio(t.accent, t.accent_soft);
+            assert!(
+                ratio >= 4.5,
+                "{mode:?} accent/accent-soft 对比度 {ratio:.2} < 4.5"
+            );
+        }
+    }
+
+    #[test]
+    fn white_text_is_readable_on_accent_solid_states() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let t = tokens(mode);
+            for (state, solid) in [
+                ("solid", t.accent_solid),
+                ("hover", t.accent_hover),
+                ("active", t.accent_active),
+            ] {
+                let ratio = contrast_ratio(t.on_accent, solid);
+                assert!(
+                    ratio >= 4.5,
+                    "{mode:?} on-accent/accent {state} 对比度 {ratio:.2} < 4.5"
                 );
             }
         }
@@ -1482,10 +1521,10 @@ mod tests {
         let style = ctx.style_of(egui::Theme::Dark);
         let spacing = &style.spacing;
 
-        assert_eq!(spacing.item_spacing, egui::vec2(8.0, 8.0));
-        assert_eq!(spacing.button_padding, egui::vec2(10.0, 6.0));
+        assert_eq!(spacing.item_spacing, egui::vec2(12.0, 12.0));
+        assert_eq!(spacing.button_padding, egui::vec2(16.0, 8.0));
         assert_eq!(spacing.interact_size.y, CONTROL_HEIGHT_INPUT);
-        assert_eq!(spacing.window_margin, egui::Margin::same(16));
+        assert_eq!(spacing.window_margin, egui::Margin::same(20));
         assert_eq!(spacing.menu_margin, egui::Margin::same(8));
         assert_eq!(spacing.indent, SPACING_LG);
         assert_eq!(spacing.icon_width, CHECKBOX_SIZE);
